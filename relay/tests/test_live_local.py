@@ -3,12 +3,14 @@
 Start the Worker first:  node test/start-worker.mjs   (serves http://127.0.0.1:8797)
 Then:                    OCP_LOCAL=1 python -m pytest relay/tests/test_live_local.py
 """
+import json
 import os
 
 import httpx
 import pytest
 
-from ocp_relay.chair import ApiParticipant, Chair, Config
+from ocp_relay.chair import ApiParticipant, Chair, Config, main
+from ocp_relay.ledger import AuditLog
 from ocp_relay.ocp_api import OcpClient, OcpError
 
 BASE = "http://127.0.0.1:8797"
@@ -58,3 +60,36 @@ def test_relay_against_local_ocp(tmp_path, monkeypatch):
     with pytest.raises(OcpError) as e:                                        # membership enforced by OCP
         x.messages_after(conv, 0)
     assert e.value.status == 404
+
+
+def test_stage_1_cli_is_read_only_and_records_one_decision(tmp_path, monkeypatch):
+    monkeypatch.delenv("OCP_RELAY_DRY_RUN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with httpx.Client(timeout=10) as http:
+        bc_id, bc = enrol(http, "BC rehearsal", "human")
+        reader_id, reader = enrol(http, "OpenAI API rehearsal", "llm")
+        room = http.post(BASE + "/api/conversations", headers=bc.headers,
+                         json={"title": "Stage 1 synthetic rehearsal"}).raise_for_status().json()["id"]
+        http.put(BASE + f"/api/conversations/{room}/members/{reader_id}", headers=bc.headers,
+                 json={"role": "reader"}).raise_for_status()
+        bc.post(room, "@openai-api review this synthetic fixture.")
+        before = bc.messages_after(room, 0)
+        monkeypatch.setenv("OCP_TEST_READER", reader.headers["Authorization"].split(" ", 1)[1])
+        state = tmp_path / "state"
+        participant = ApiParticipant("openai-api", reader_id, "OCP_TEST_READER",
+                                     "openai", "OPENAI_MODEL", "OPENAI_API_KEY", 1, 1)
+        config = tmp_path / "relay.json"
+        config.write_text(json.dumps({
+            "ocp_base_url": BASE, "approvers": [bc_id], "participants": [vars(participant)],
+            "conversations": [room], "state_dir": str(state),
+        }), encoding="utf-8")
+
+        assert main([str(config), "--once"]) == 0
+        assert main([str(config), "--once"]) == 0
+        assert bc.messages_after(room, 0) == before
+        audit = state / "audit.jsonl"
+        events = [json.loads(line)["event"] for line in audit.read_text(encoding="utf-8").splitlines()]
+        assert events.count("dry_run_would_reply") == 1
+        assert "model_call" not in events
+        assert "posted" not in events
+        assert AuditLog.verify(str(audit))
