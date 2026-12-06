@@ -12,4 +12,7 @@ Prepared 6 December 2026 for coordination with the OCP deployment and its integr
 | Engineering task and execution receipt schemas | `03-shared-context-and-records.md` section 2, `schemas/`, `examples/` |
 | Synthetic context example | `examples/context.example.json` |
 | Live testing and deployment plan | `05-live-testing-and-deployment.md` |
+| First Contact and read-only rehearsal | `06-first-contact-and-dry-run-tests.md` |
+| Review of integration specification | `07-review-of-relay-integration-v1.md` |
+| Accepted decisions and deferred implementation | `08-stage-1-architecture-decisions.md` |
 | Hardened relay | `relay/` |

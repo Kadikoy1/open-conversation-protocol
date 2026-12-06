@@ -28,13 +28,15 @@ Only messages posted through OCP by a configured approver count as instructions.
 
 ```sh
 pip install -r requirements.txt
-cp relay.example.json relay.json      # fill in participant IDs
-set -a; . ./env; set +a               # tokens, keys, model names
+cp relay.example.json relay.json      # fill in participant IDs and the one synthetic room ID
+# Load only the two reader credentials from the approved secret store.
 python -m ocp_relay.chair relay.json --once   # dry run by default: audit log only
-OCP_RELAY_DRY_RUN=0 python -m ocp_relay.chair relay.json
 ```
 
 Kill switch: `touch state/STOP` or `OCP_RELAY_ENABLED=0`.
+
+The v0.1 command rejects write mode and continuous polling. Keep the systemd
+service and email fallback disabled during Stage 1.
 
 ## Test
 
