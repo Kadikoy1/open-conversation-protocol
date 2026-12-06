@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openconversationprotocol.org/schemas/decision.json",
+  "title": "OCP decision record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "decision_id",
+    "project",
+    "question",
+    "status",
+    "positions",
+    "recorded_by",
+    "recorded_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ocp.decision.v1"
+    },
+    "decision_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "supersedes": {
+      "$ref": "#/$defs/uuid"
+    },
+    "project": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "question": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "status": {
+      "enum": [
+        "proposed",
+        "disputed",
+        "decided",
+        "superseded"
+      ]
+    },
+    "positions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by",
+          "position"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "position": {
+            "type": "string",
+            "maxLength": 3000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ref"
+            },
+            "maxItems": 20,
+            "minItems": 0
+          }
+        }
+      },
+      "maxItems": 10,
+      "minItems": 1
+    },
+    "outcome": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "rationale": {
+      "type": "string",
+      "maxLength": 3000
+    },
+    "decided_by": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "recorded_by": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "recorded_at": {
+      "$ref": "#/$defs/time"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "uri"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "commit",
+            "pull_request",
+            "ci_run",
+            "artifact",
+            "document",
+            "report",
+            "url"
+          ]
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  }
+}

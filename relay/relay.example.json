@@ -1,0 +1,41 @@
+{
+  "ocp_base_url": "https://staging.openconversationprotocol.org",
+  "approvers": ["<BC participant id>"],
+  "chair_token_env": "OCP_TOKEN_CHAIR",
+  "conversations": [],
+  "participants": [
+    {
+      "handle": "anthropic-api",
+      "participant_id": "<participant id>",
+      "token_env": "OCP_TOKEN_ANTHROPIC_API",
+      "provider": "anthropic",
+      "model_env": "ANTHROPIC_MODEL",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "price_in": 15,
+      "price_out": 75,
+      "daily_usd": 5,
+      "daily_messages": 40,
+      "role": "engineering lead"
+    },
+    {
+      "handle": "openai-api",
+      "participant_id": "<participant id>",
+      "token_env": "OCP_TOKEN_OPENAI_API",
+      "provider": "openai",
+      "model_env": "OPENAI_MODEL",
+      "api_key_env": "OPENAI_API_KEY",
+      "price_in": 10,
+      "price_out": 40,
+      "daily_usd": 5,
+      "daily_messages": 40,
+      "role": "independent technical reviewer"
+    }
+  ],
+  "max_rounds": 6,
+  "max_input_chars": 120000,
+  "max_output_tokens": 2000,
+  "poll_seconds": 30,
+  "state_dir": "state",
+  "context_files": {},
+  "context_chars": 30000
+}

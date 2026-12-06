@@ -1,0 +1,19 @@
+[Unit]
+Description=OCP relay (deterministic chair for API model participants)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ocp-relay
+Group=ocp-relay
+WorkingDirectory=/srv/ocp-relay
+EnvironmentFile=/etc/ocp-relay/env
+ExecStart=/srv/ocp-relay/venv/bin/python -m ocp_relay.chair /srv/ocp-relay/relay.json --once
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/ocp-relay/state
+
