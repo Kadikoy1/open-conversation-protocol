@@ -24,7 +24,6 @@ import json
 import os
 import re
 import sys
-import time
 from dataclasses import dataclass, field
 
 import httpx
@@ -327,24 +326,29 @@ def main(argv=None):
         print("usage: python -m ocp_relay.chair CONFIG.json [--once]")
         return 2
     cfg = Config.load(argv[0])
+    if os.environ.get("OCP_RELAY_DRY_RUN") == "0" or argv[1:] != ["--once"]:
+        print("OCP v0.1 Stage 1 supports only a one-shot dry run.")
+        return 2
+    if len(cfg.conversations) != 1 or not cfg.conversations[0].strip():
+        print("Set conversations to the single approved synthetic room ID.")
+        return 2
     os.makedirs(cfg.state_dir, exist_ok=True)
     lock = InstanceLock(os.path.join(cfg.state_dir, "relay.lock"))
     if not lock.acquire():
         print("another relay instance holds the lock; exiting")
         return 1
-    chair = Chair(cfg)
-    chair.audit.write("start", dry_run=chair.dry_run, pid=os.getpid())
     try:
-        if not chair.dry_run and not chair.halted():
-            chair.sync()
-            chair.recover()
-        while True:
+        chair = Chair(cfg)
+        try:
+            chair.audit.write("start", dry_run=True, pid=os.getpid())
             chair.step()
-            if "--once" in argv:
-                break
-            time.sleep(cfg.poll_seconds)
+        except OcpError as exc:
+            chair.audit.write("ocp_read_failed", status=exc.status)
+            return 1
+        finally:
+            chair.ledger.db.close()
+            chair.audit.write("stop")
     finally:
-        chair.audit.write("stop")
         lock.release()
     return 0
 

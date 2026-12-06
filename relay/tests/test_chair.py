@@ -5,12 +5,30 @@ import threading
 
 import pytest
 
-from ocp_relay.chair import ApiParticipant, Chair, Config
+from ocp_relay.chair import ApiParticipant, Chair, Config, main
 from ocp_relay.ledger import AuditLog, InstanceLock
 from ocp_relay.ocp_api import Message, OcpError
 
 BC, OTHER_HUMAN, CHATAPP, BRIDGE = "p-bc", "p-other", "p-chatapp", "p-bridge"
 A, O = "p-anthropic-api", "p-openai-api"
+
+
+@pytest.mark.parametrize(
+    "rooms, flags, dry_run",
+    [([], ["--once"], "1"), (["a", "b"], ["--once"], "1"),
+     (["a"], [], "1"), (["a"], ["--once"], "0")],
+)
+def test_cli_rejects_unsafe_stage_1_config(tmp_path, monkeypatch, rooms, flags, dry_run):
+    monkeypatch.setenv("OCP_RELAY_DRY_RUN", dry_run)
+    config = tmp_path / "relay.json"
+    state = tmp_path / "state"
+    config.write_text(json.dumps({
+        "ocp_base_url": "https://example.invalid",
+        "approvers": [BC], "participants": [], "conversations": rooms,
+        "state_dir": str(state),
+    }), encoding="utf-8")
+    assert main([str(config), *flags]) == 2
+    assert not state.exists()
 
 
 class FakeOcp:
