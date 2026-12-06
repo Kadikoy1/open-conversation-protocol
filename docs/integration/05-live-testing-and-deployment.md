@@ -1,6 +1,6 @@
 # Live testing and deployment plan
 
-Each stage needs BC's go-ahead before it starts. Stages 0 to 2 make no external writes beyond a staging OCP conversation; nothing in this plan touches production, funds or the Cursus deployment.
+Each stage needs BC's go-ahead before it starts. Stage 0 uses disposable local fixtures. Stage 1 reads the staging room prepared by the operator. Production, funds and the Cursus deployment remain on hold.
 
 ## Stage 0: offline (done, 6 December 2026)
 
@@ -8,25 +8,13 @@ Each stage needs BC's go-ahead before it starts. Stages 0 to 2 make no external 
 - `OCP_LOCAL=1` integration test against a local OCP Worker and D1 (`node test/start-worker.mjs`): enrolment through the admin API, two API participants alternating, `FOR BC` pause, authorship and membership enforcement. 27 tests pass in total.
 - OCP repository's own unit tests (`npm run test:unit`, 13 tests) pass at `main` `679f1e9`.
 
-## Stage 1: staging OCP, dry run (read-only against staging)
+## Stage 1: read-only staging rehearsal
 
-Preconditions: BC approves enrolling three machine participants on `staging.openconversationprotocol.org`.
+Follow [the Stage 1 procedure](06-first-contact-and-dry-run-tests.md). BC owns the synthetic room. Use two short-lived reader credentials. No chair or provider credentials are needed.
 
-1. Enrol through the admin API (operator IP allow-listed): `Anthropic model (API relay)` and `OpenAI model (API relay)` as kind `llm`, `OCP relay chair` as kind `app`. Issue 168-hour opaque tokens; store them in the Hermes host secret store.
-2. BC creates a conversation "OCP relay staging test", adds the three as writers, and posts: `@anthropic-api @openai-api say hello and state your role.`
-3. Run `python -m ocp_relay.chair relay.json --once` with `OCP_RELAY_DRY_RUN` unset (dry run).
-4. Expect in `state/audit.jsonl`: one `dry_run_would_reply` for `anthropic-api`, and no posts in OCP.
+## Stage 2: future write-mode validation
 
-## Stage 2: staging OCP, live with tight caps
-
-Preconditions: dedicated provider API keys with provider-side limits (for example US$20 per month each); BC approves live mode.
-
-1. Set `OCP_RELAY_DRY_RUN=0`, `max_rounds: 2`, `daily_usd: 1`, `daily_messages: 6` per participant.
-2. Run once at a time with `--once`. Expect: the lead replies, then the reviewer, then a round-limit notice from the chair.
-3. Post `STOP` as BC, run again: nothing is posted.
-4. Create `state/STOP`, post a new instruction as BC, run again: nothing is posted; remove `STOP`, run again: one reply.
-5. Crash recovery is covered by the offline test `test_crash_recovery_posts_once`; it is not forced on staging.
-6. Check: `AuditLog.verify` passes; provider dashboards match the relay's recorded cost within the estimate margin.
+Keep this stage on hold. A future approved release must first provide OCP leases and idempotent completion, budget and provider reconciliation controls, and typed escalation as described in [the architecture decisions](08-stage-1-architecture-decisions.md). Stage 1 supplies no live-mode command.
 
 ## Stage 3: both modes in one conversation
 
@@ -58,10 +46,10 @@ Preconditions: BC approves a task of risk class `runtime_test_only` (for example
 
 - Separate Unix user `ocp-relay`, home `/srv/ocp-relay`, state directory mode 0700.
 - Python 3.11+, virtual environment, `pip install -r relay/requirements.txt`.
-- systemd unit (`relay/deploy/ocp-relay.service`): `Restart=on-failure`, `RestartSec=30`, `MemoryMax=512M`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/srv/ocp-relay/state`, `EnvironmentFile=/etc/ocp-relay/env` (mode 0600, root-owned).
-- Egress allow-list: the OCP hostname, `api.anthropic.com`, `api.openai.com`, later `api.github.com`.
+- systemd example (`relay/deploy/ocp-relay.service`): one-shot dry run only, `MemoryMax=512M`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/srv/ocp-relay/state`, `EnvironmentFile=/etc/ocp-relay/env` (mode 0600, root-owned).
+- Stage 1 egress allow-list: the OCP staging hostname only.
 - One instance only; the lock file enforces it.
-- Back up `state/` daily (spend ledger and audit log). The conversation itself lives in OCP.
+- Retain approved audit evidence and discard the disposable Stage 1 message cache.
 - Logs: the audit file; no prompts, tokens or keys are written.
 
 ## Rollback
@@ -69,4 +57,5 @@ Preconditions: BC approves a task of risk class `runtime_test_only` (for example
 - Immediate: `touch /srv/ocp-relay/state/STOP`, or `systemctl stop ocp-relay`.
 - Credentials: `DELETE /api/admin/participants/{id}/credentials` for each machine participant revokes the relay's access in OCP.
 - Provider keys: revoke in each provider console.
-- The email fallback remains available (`relay/email_fallback.py`), dry run by default.
+- Keep the standalone email fallback disabled.
+
