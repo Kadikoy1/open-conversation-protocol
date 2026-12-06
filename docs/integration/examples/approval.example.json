@@ -1,0 +1,13 @@
+{
+  "schema": "ocp.approval.v1",
+  "approval_id": "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  "task_id": "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+  "task_sha256": "f2d98920d5ff3b4f972a845b33c2d879ae57d7ef3f0a31243e10da0495052464",
+  "decision": "approved",
+  "production": false,
+  "conditions": [
+    "Report the exact container image digest used"
+  ],
+  "approved_by": "BC",
+  "approved_at": "2026-12-07T11:00:00Z"
+}

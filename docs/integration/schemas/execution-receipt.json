@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openconversationprotocol.org/schemas/execution-receipt.json",
+  "title": "OCP execution receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "receipt_id",
+    "task_id",
+    "approval_id",
+    "agent",
+    "status",
+    "repository",
+    "base_commit",
+    "branch",
+    "head_commit",
+    "started_at",
+    "finished_at",
+    "tests",
+    "reported_by"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ocp.receipt.v1"
+    },
+    "receipt_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "task_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "approval_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "agent": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "partial",
+        "failed",
+        "blocked"
+      ]
+    },
+    "repository": {
+      "$ref": "#/$defs/repo"
+    },
+    "base_commit": {
+      "$ref": "#/$defs/commit"
+    },
+    "branch": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "head_commit": {
+      "$ref": "#/$defs/commit"
+    },
+    "pull_request": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ci_runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "commit",
+          "conclusion"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "commit": {
+            "$ref": "#/$defs/commit"
+          },
+          "workflow": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "conclusion": {
+            "enum": [
+              "success",
+              "failure",
+              "cancelled",
+              "skipped",
+              "timed_out",
+              "action_required",
+              "neutral"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "maxItems": 50,
+      "minItems": 0
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "acceptance_test_id",
+          "result"
+        ],
+        "properties": {
+          "acceptance_test_id": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail",
+              "not_run",
+              "not_applicable"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ref"
+            },
+            "maxItems": 20,
+            "minItems": 0
+          }
+        }
+      },
+      "maxItems": 50,
+      "minItems": 1
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ref"
+      },
+      "maxItems": 50,
+      "minItems": 0
+    },
+    "deviations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 1000
+      },
+      "maxItems": 20,
+      "minItems": 0
+    },
+    "open_issues": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 1000
+      },
+      "maxItems": 50,
+      "minItems": 0
+    },
+    "started_at": {
+      "$ref": "#/$defs/time"
+    },
+    "finished_at": {
+      "$ref": "#/$defs/time"
+    },
+    "reported_by": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verified_by",
+        "verified_at",
+        "checks"
+      ],
+      "properties": {
+        "verified_by": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "verified_at": {
+          "$ref": "#/$defs/time"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "check",
+              "result"
+            ],
+            "properties": {
+              "check": {
+                "enum": [
+                  "commit_exists",
+                  "descends_from_base",
+                  "pr_head_matches",
+                  "ci_run_commit_matches",
+                  "ci_conclusion_matches",
+                  "artifact_digest_matches",
+                  "branch_scope_respected"
+                ]
+              },
+              "result": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "unverifiable"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 1000
+              }
+            }
+          },
+          "maxItems": 50,
+          "minItems": 1
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "uri"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "commit",
+            "pull_request",
+            "ci_run",
+            "artifact",
+            "document",
+            "report",
+            "url"
+          ]
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  }
+}
