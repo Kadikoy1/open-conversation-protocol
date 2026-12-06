@@ -1,0 +1,57 @@
+{
+  "schema": "ocp.task.v1",
+  "task_id": "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+  "title": "Linux runtime validation of the Cursus release candidate",
+  "project": "cursus",
+  "context_version": 1,
+  "repository": "Kadikoy1/EXAMPLE-cursus",
+  "base_branch": "main",
+  "base_commit": "0000000000000000000000000000000000000000",
+  "objective": "Run the full test suite and the clean-install smoke test on Linux x86_64 (Node 22 LTS) against the release candidate and report results.",
+  "scope": {
+    "in": [
+      "Run npm ci, npm test and the clean-install smoke test in a fresh Linux container",
+      "Record versions of Node, npm and the OS"
+    ],
+    "out": [
+      "Code changes other than test-harness fixes needed to run on Linux",
+      "Deployment"
+    ],
+    "paths": [
+      "scripts/",
+      "test/"
+    ]
+  },
+  "acceptance_tests": [
+    {
+      "id": "AT-1",
+      "description": "Unit and integration tests pass on Linux",
+      "command_or_check": "npm ci && npm test",
+      "expected": "exit 0"
+    },
+    {
+      "id": "AT-2",
+      "description": "Clean-install smoke test passes",
+      "command_or_check": "npm run smoke",
+      "expected": "exit 0; API on :8080 and site on :5173 respond"
+    }
+  ],
+  "constraints": [
+    "No live deployment and no funded on-chain transaction",
+    "No secrets in logs or commits",
+    "No assistant names in code, commits or metadata"
+  ],
+  "risk_class": "runtime_test_only",
+  "production_effect": false,
+  "execution": {
+    "agent": "codex",
+    "branch_prefix": "task/linux-validation",
+    "may_open_pr": true,
+    "may_merge": false,
+    "may_deploy": false,
+    "may_spend": false,
+    "time_limit_minutes": 120
+  },
+  "proposed_by": "anthropic-api",
+  "proposed_at": "2026-12-07T10:00:00Z"
+}
