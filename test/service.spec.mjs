@@ -144,6 +144,7 @@ test('signed mail is linked, deduplicated and never reflected', async ({ request
 test('human can connect, post literal HTML and reconnect to persisted history', async ({ page, request }) => {
   const owner = await participant(request);
   await page.goto('/');
+  await page.locator('#token-login summary').click();
   await page.getByLabel('Participant token').fill(owner.token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByLabel('Conversation title').fill('Browser room');
@@ -153,9 +154,10 @@ test('human can connect, post literal HTML and reconnect to persisted history', 
   await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
   await expect(page.locator('img')).toHaveCount(0);
   await page.reload();
+  await page.locator('#token-login summary').click();
   await page.getByLabel('Participant token').fill(owner.token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await page.getByLabel('Conversation', { exact: true }).selectOption({ label: 'Browser room' });
+  await expect(page.getByRole('heading', { name: 'Browser room' })).toBeVisible();
   await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
 });
 
@@ -342,6 +344,252 @@ test('MCP 2026 discovery and tool listing work without a legacy handshake', asyn
   expect(authenticated.status()).toBe(200);
   const result = (await authenticated.json()).result;
   expect(JSON.parse(result.content[0].text).conversations).toEqual([]);
+});
+
+const launchIds = { chatgpt: '00000000-0000-4000-8000-0000000000a1', codex: '00000000-0000-4000-8000-0000000000a2' };
+
+async function seeded(request, participantId) {
+  const credential = await requestFor(request, admin)('/api/admin/participants/' + participantId + '/credentials', 'POST', {});
+  expect(credential.status()).toBe(201);
+  return { call: requestFor(request, (await credential.json()).token) };
+}
+
+test('launch creates a session with configured writers and join links', async ({ request }) => {
+  const owner = await participant(request);
+  expect((await request.post(conversations + '/launch', { data: { title: 'x' } })).status()).toBe(401);
+  const response = await owner.call(conversations + '/launch', 'POST', { title: 'Launch room', brief: 'Opening brief' });
+  expect(response.status()).toBe(201);
+  const launched = await response.json();
+  expect(launched.title).toBe('Launch room');
+  expect(launched.prompt).toContain(launched.id);
+  expect(launched.prompt).not.toContain(launched.title);
+  expect(launched.prompt).toContain("using next as after");
+  expect(launched.targets.filter(target => target.participant_id !== owner.id)).toEqual([
+    { label: 'ChatGPT', participant_id: launchIds.chatgpt, open_url: 'https://chatgpt.com/?q=' + encodeURIComponent(launched.prompt) },
+    { label: 'Codex', participant_id: launchIds.codex, open_url: null },
+  ]);
+  const path = conversations + '/' + launched.id;
+  const history = await (await owner.call(path + '/messages')).json();
+  expect(history.messages.map(message => message.body)).toEqual(['Opening brief']);
+  const chatgpt = await seeded(request, launchIds.chatgpt);
+  expect((await chatgpt.call(path + '/messages', 'POST', { body: 'ChatGPT here' })).status()).toBe(201);
+  expect((await chatgpt.call(path + '/launch')).status()).toBe(403);
+  const again = await (await owner.call(path + '/launch')).json();
+  expect(again.prompt).toBe(launched.prompt);
+  expect((await owner.call(path + '/members/' + launchIds.chatgpt, 'PUT', { role: 'reader' })).status()).toBe(204);
+  expect((await owner.call(path + '/members/' + launchIds.codex, 'DELETE')).status()).toBe(204);
+  const filtered = await (await owner.call(path + '/launch')).json();
+  expect(filtered.targets.map(target => target.participant_id)).toEqual([owner.id]);
+  const outsider = await participant(request);
+  expect((await outsider.call(path + '/launch')).status()).toBe(404);
+  expect((await owner.call(conversations + '/launch', 'POST', { title: '' })).status()).toBe(400);
+});
+
+test('browser launches a session and shows new messages without refreshing', async ({ page, request }) => {
+  const owner = await participant(request);
+  await page.goto('/');
+  await page.locator('#token-login summary').click();
+  await page.getByLabel('Participant token').fill(owner.token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByLabel('Conversation title').fill('Live room');
+  await page.getByRole('button', { name: 'Launch session', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Open in ChatGPT' });
+  await expect(link).toHaveAttribute('href', /^https:\/\/chatgpt\.com\/\?q=/);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(page.getByRole('button', { name: 'Copy prompt for Codex' })).toBeVisible();
+  await page.getByLabel('Message', { exact: true }).fill('Hello from BC');
+  await page.getByLabel('Message', { exact: true }).press('Enter');
+  await expect(page.getByText('Hello from BC')).toBeVisible();
+  const { conversations: list } = await (await owner.call(conversations)).json();
+  const live = list.find(conversation => conversation.title === 'Live room');
+  const codex = await seeded(request, launchIds.codex);
+  expect((await codex.call(conversations + '/' + live.id + '/messages', 'POST', { body: 'Codex reporting in' })).status()).toBe(201);
+  await expect(page.getByText('Codex reporting in')).toBeVisible({ timeout: 8000 });
+  await expect(page.getByText('Hello from BC')).toHaveCount(1);
+});
+
+test('session cookie authenticates same-origin requests only and sign-out revokes it', async ({ request, baseURL }) => {
+  const sessionToken = 'ocp_' + '1'.repeat(64);
+  const cookie = { Cookie: '__Host-ocp_session=' + sessionToken };
+  const origin = 'https://ocp.example.com';
+  expect(await (await request.get('/auth/config')).json()).toEqual({ browser_login: true });
+  expect((await request.get('/auth/login', { maxRedirects: 0 })).status()).toBe(302);
+  expect((await request.get(conversations, { headers: cookie })).status()).toBe(200);
+  const created = await request.post(conversations, { headers: { ...cookie, Origin: origin }, data: { title: 'Cookie room' } });
+  expect(created.status()).toBe(201);
+  expect((await request.post(conversations, { headers: cookie, data: { title: 'No origin' } })).status()).toBe(403);
+  expect((await request.post(conversations, { headers: { ...cookie, Origin: 'https://evil.example' }, data: { title: 'x' } })).status()).toBe(403);
+  expect((await request.get(conversations, { headers: { ...cookie, 'Sec-Fetch-Site': 'cross-site' } })).status()).toBe(403);
+  expect((await request.get(conversations, { headers: { Cookie: '__Host-ocp_session=ocp_' + '0'.repeat(64) } })).status()).toBe(401);
+  expect((await request.post('/auth/logout', { headers: { ...cookie, Origin: 'https://evil.example' } })).status()).toBe(403);
+  const logout = await request.post('/auth/logout', { headers: { ...cookie, Origin: origin } });
+  expect(logout.status()).toBe(204);
+  expect(logout.headers()['set-cookie']).toContain('__Host-ocp_session=;');
+  expect((await request.get(conversations, { headers: cookie })).status()).toBe(401);
+  expect((await requestFor(request, sessionToken)(conversations)).status()).toBe(401);
+});
+
+test('browser resumes a session cookie on load and signs out', async ({ page, request, baseURL }) => {
+  const owner = await seeded(request, '00000000-0000-4000-8000-0000000000b2');
+  const sessionToken = 'ocp_' + '2'.repeat(64);
+  await owner.call(conversations, 'POST', { title: 'Session room' });
+  // Chrome will not store a Secure cookie for plain-HTTP 127.0.0.1, so attach it to the page's own requests,
+  // presenting the Worker's configured public origin as the browser would in deployment.
+  await page.route(url => /\/(api|auth)\//.test(url.pathname), async route =>
+    route.fulfill({ response: await route.fetch({ headers: { ...route.request().headers(),
+      ...(route.request().headers().origin ? { origin: 'https://ocp.example.com' } : {}),
+      cookie: '__Host-ocp_session=' + sessionToken } }) }));
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Session room' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  expect((await owner.call(conversations)).status()).toBe(200);
+  await page.goto('/?login=not_enrolled');
+  await expect(page.getByText('not enrolled as an OCP participant')).toBeVisible();
+  await expect(page).toHaveURL(baseURL + '/');
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+
+test('unenrolment immediately revokes browser sessions and clears an expired cookie', async ({ request }) => {
+  const id = '00000000-0000-4000-8000-0000000000b3';
+  const headers = { Cookie: '__Host-ocp_session=ocp_' + '3'.repeat(64) };
+  const owner = await seeded(request, id);
+  expect((await request.get(conversations, { headers })).status()).toBe(200);
+  expect((await requestFor(request, admin)('/api/admin/participants/' + id + '/oauth', 'DELETE')).status()).toBe(204);
+  const expired = await request.get(conversations, { headers });
+  expect(expired.status()).toBe(401);
+  expect(expired.headers()['set-cookie']).toContain('__Host-ocp_session=;');
+  expect((await owner.call(conversations)).status()).toBe(200);
+});
+test('room switching clears old controls and preserves independent drafts during sends', async ({ page, request }) => {
+  const owner = await participant(request);
+  const first = await room(owner, 'First conversation');
+  const second = await room(owner, 'Second conversation');
+  let releaseLaunch;
+  const launchGate = new Promise(resolve => { releaseLaunch = resolve; });
+  let requestedLaunch;
+  const launchRequested = new Promise(resolve => { requestedLaunch = resolve; });
+  await page.route(first.path + '/launch', async route => {
+    requestedLaunch();
+    await launchGate;
+    await route.fulfill({ json: { prompt: 'First prompt', targets: [
+      { participant_id: owner.id, label: 'First participant', open_url: 'https://example.com/' },
+    ] } });
+  });
+  let releaseSend;
+  const sendGate = new Promise(resolve => { releaseSend = resolve; });
+  let requestedSend;
+  const sendRequested = new Promise(resolve => { requestedSend = resolve; });
+  await page.route(first.path + '/messages', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    requestedSend();
+    await sendGate;
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.locator('#token-login summary').click();
+  await page.getByLabel('Participant token').fill(owner.token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const firstButton = page.getByRole('button', { name: 'First conversation', exact: true });
+  const secondButton = page.getByRole('button', { name: 'Second conversation', exact: true });
+  const message = page.getByLabel('Message', { exact: true });
+  await firstButton.click();
+  await launchRequested;
+  await message.fill('First send');
+  await message.press('Enter');
+  await sendRequested;
+  await message.fill('New first draft');
+  await secondButton.click();
+  await message.fill('Second draft');
+  await expect(page.getByRole('button', { name: 'Copy prompt for Test human' })).toBeVisible();
+  const launchResponse = page.waitForResponse(first.path + '/launch');
+  releaseLaunch();
+  await launchResponse;
+  await expect(page.getByText('First participant')).toHaveCount(0);
+  const sendResponse = page.waitForResponse(response => response.request().method() === 'POST');
+  releaseSend();
+  await sendResponse;
+  await expect(message).toHaveValue('Second draft');
+  await firstButton.click();
+  await expect(message).toHaveValue('New first draft');
+  await expect(page.getByText('First send')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open in First participant' })).toBeVisible();
+  await secondButton.click();
+  await expect(page.getByText('First participant')).toHaveCount(0);
+  await expect(message).toHaveValue('Second draft');
+});
+
+test('polling honors Retry-After and returns expired sessions to sign in', async ({ page, request }) => {
+  const owner = await participant(request);
+  const example = await room(owner, 'Backoff conversation');
+  let reads = 0;
+  await page.route(example.path + '/messages?after=0', route => {
+    reads++;
+    return route.fulfill(reads === 1
+      ? { status: 429, headers: { 'Retry-After': '8' }, json: { error: 'Too many requests' } }
+      : { status: 401, json: { error: 'Invalid or expired session' } });
+  });
+  await page.goto('/');
+  await page.clock.install();
+  await page.locator('#token-login summary').click();
+  await page.getByLabel('Participant token').fill(owner.token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Backoff conversation' }).click();
+  await expect.poll(() => reads).toBe(1);
+  await page.clock.runFor(5000);
+  expect(reads).toBe(1);
+  await page.clock.runFor(6000);
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByText('Your session expired. Sign in again.')).toBeVisible();
+  expect(reads).toBe(2);
+});
+
+test('reading older messages keeps the viewport stable while polling appends new messages', async ({ page, request }) => {
+  const owner = await participant(request);
+  const response = await owner.call(conversations + '/launch', 'POST', {
+    title: 'Staging launch review',
+    brief: 'Can we make the staging checklist easy to follow? Let us cover browser sign-in, joining a conversation, and reading its history.',
+  });
+  expect(response.status()).toBe(201);
+  const { id } = await response.json();
+  const path = conversations + '/' + id + '/messages';
+  const codex = await seeded(request, launchIds.codex);
+  const chatgpt = await seeded(request, launchIds.chatgpt);
+  for (const [speaker, body] of [
+    [chatgpt, 'I will check **browser sign-in** and confirm that the selected conversation opens again after a refresh.'],
+    [codex, 'I will verify that agents continue paging while `more` is true and pass the returned cursor as `after`.'],
+    [owner, 'Sounds good. Please capture the desktop and mobile views with the participant controls visible.'],
+    [codex, '**Ready for visual review.** The composer stays in view while the conversation scrolls.'],
+  ]) expect((await speaker.call(path, 'POST', { body })).status()).toBe(201);
+  const output = process.env.OCP_REVIEW_SCREENSHOTS;
+  if (output) {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.emulateMedia({ colorScheme: 'light' });
+  } else await page.setViewportSize({ width: 390, height: 525 });
+  await page.goto('/');
+  await page.locator('#token-login summary').click();
+  await page.getByLabel('Participant token').fill(owner.token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Staging launch review', exact: true }).click();
+  await expect(page.getByText('Ready for visual review.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open in ChatGPT' })).toBeVisible();
+  if (output) {
+    await page.locator('.member-list summary').click();
+    await page.screenshot({ path: output + '/ocp-desktop.png' });
+    await page.locator('.member-list summary').click();
+    await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.screenshot({ path: output + '/ocp-mobile.png' });
+    await page.setViewportSize({ width: 390, height: 525 });
+  }
+  const thread = page.locator('#messages');
+  await thread.evaluate(list => { list.scrollTop = 0; });
+  expect(await thread.evaluate(list => list.scrollHeight - list.clientHeight)).toBeGreaterThan(80);
+  expect((await codex.call(path, 'POST', { body: 'A new message arrives while you are reading.' })).status()).toBe(201);
+  await expect(thread.locator('li')).toHaveCount(6);
+  expect(await thread.evaluate(list => list.scrollTop)).toBe(0);
 });
 
 test('sustained requests from a participant receive 429 with retry information', async ({ request }) => {

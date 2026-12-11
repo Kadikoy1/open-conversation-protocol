@@ -110,3 +110,66 @@ test('JWT diagnostics expose a fixed category rather than a claim value', async 
     await assert.rejects(verifyAccessToken(token, key, issuer, resource), error => tokenFailureCategory(error) === expected);
   }
 });
+
+test('only the approved staging MCP client accepts the exact resource and UserInfo audience pair', async t => {
+  const stagingIssuer = 'https://dev-c5r8hkva3vnw4dm6.us.auth0.com/';
+  const stagingOrigin = 'https://staging.openconversationprotocol.org';
+  const stagingResource = stagingOrigin + '/mcp';
+  const userInfo = stagingIssuer + 'userinfo';
+  const clientId = '9u3kYuT4aFKPHSOt9XpTt5uXgdol0g4H';
+  const token = options => sign({ issuer: stagingIssuer, audience: [stagingResource, userInfo], clientId, ...options });
+  let enrolled = true;
+  let lookups = 0;
+  const DB = {
+    prepare: () => ({
+      bind: (...values) => ({
+        first: async () => {
+          lookups++;
+          return enrolled && values.join('|') === stagingIssuer + '|' + clientId + '|participant-1' ? 'staging-chatgpt' : null;
+        },
+      }),
+    }),
+  };
+  const settings = {
+    DB, OCP_PUBLIC_ORIGIN: stagingOrigin, OAUTH_ISSUER: stagingIssuer,
+    OAUTH_JWKS_URL: stagingIssuer + '.well-known/jwks.json', OCP_STAGING_CHATGPT_USERINFO: '1',
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(jwks));
+  const request = (jwt, url = stagingResource) => new Request(url, { headers: { Authorization: 'Bearer ' + jwt } });
+  const authenticateMcp = async (options, env = settings, url) => authenticate(request(await token(options), url), env, true);
+  assert.equal(await authenticateMcp(), 'staging-chatgpt');
+  assert.equal(await authenticateMcp({ audience: [userInfo, stagingResource] }), 'staging-chatgpt');
+  assert.equal(await authenticateMcp({ audience: stagingResource }, { ...settings, OCP_STAGING_CHATGPT_USERINFO: '0' }), 'staging-chatgpt');
+
+  const before = lookups;
+  for (const options of [
+    { clientId: 'other-client' },
+    { omitClient: true },
+    { issuer: stagingIssuer.slice(0, -1) },
+    { audience: userInfo },
+    { audience: [stagingResource, stagingResource] },
+    { audience: [stagingResource, userInfo + '/'] },
+    { audience: [stagingResource, userInfo, stagingResource] },
+    { type: 'JWT' },
+    { exp: 1 },
+    { key: (await generateKeyPair('ES256')).privateKey },
+  ]) await assert.rejects(authenticateMcp(options), { status: 401 });
+  await assert.rejects(authenticateMcp({}, { ...settings, OCP_STAGING_CHATGPT_USERINFO: undefined }), { status: 401 });
+  await assert.rejects(authenticateMcp({}, settings, stagingOrigin + '/auth/callback'), { status: 401 });
+  await assert.rejects(authenticateMcp({}, settings, 'https://other.example/mcp'), { status: 401 });
+  const otherResource = 'https://other.example/mcp';
+  await assert.rejects(authenticateMcp({ audience: [otherResource, userInfo] },
+    { ...settings, OCP_PUBLIC_ORIGIN: 'https://other.example' }, otherResource), { status: 401 });
+  const otherIssuer = 'https://other-issuer.example/';
+  await assert.rejects(authenticateMcp({ issuer: otherIssuer, audience: [stagingResource, otherIssuer + 'userinfo'] },
+    { ...settings, OAUTH_ISSUER: otherIssuer }), { status: 401 });
+  await assert.rejects(authenticate(request(await token()), settings), { status: 401 });
+  await assert.rejects(verifyAccessToken(await token(), key, stagingIssuer, stagingResource),
+    error => tokenFailureCategory(error) === 'jwt_audience');
+  assert.equal(lookups, before);
+
+  await assert.rejects(authenticateMcp({ scope: 'wrong-scope' }), { status: 403 });
+  await assert.rejects(authenticateMcp({ subject: 'other-subject' }), { status: 403 });
+  enrolled = false;
+  await assert.rejects(authenticateMcp(), { status: 403 });
+});

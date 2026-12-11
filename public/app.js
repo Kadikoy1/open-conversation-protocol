@@ -1,30 +1,58 @@
 const el = id => document.getElementById(id);
+const POLL_MS = 2500;
 let token = '';
+let session = false;
 let nextRoom = null;
-let after = 0;
+let room = null;
+let selection = null;
+let generation = 0;
+let retryAt = 0;
+let delay = POLL_MS;
+const drafts = new Map();
+const sending = new Set();
+const lastRoomKey = 'ocp-last-room';
+function preference(key, value) {
+  try {
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key);
+  } catch { return null; }
+}
 let busy = false;
+let starting = true;
+let reads = Promise.resolve();
+let pending = 0;
+let timer = null;
 
 async function api(path, method = 'GET', data) {
+  const epoch = generation;
   const response = await fetch('/api/conversations' + path, {
     method,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    headers: token ? { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
     body: data === undefined ? undefined : JSON.stringify(data),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? 'Request failed');
+  if (!response.ok) {
+    if (epoch === generation && response.status === 401 && (session || token)) disconnect('Your session expired. Sign in again.');
+    if (epoch === generation && response.status === 429) {
+      const seconds = Number(response.headers.get('Retry-After')) || 60;
+      retryAt = Math.max(retryAt, Date.now() + seconds * 1000);
+    }
+    throw Object.assign(new Error(result.error ?? 'Request failed'), { status: response.status });
+  }
   return result;
 }
 
 function bind(id, event, action) {
   el(id).addEventListener(event, async e => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || starting) return;
     busy = true;
-    const controls = [...document.querySelectorAll('button, select')].filter(control => !control.disabled);
+    const controls = [...document.querySelectorAll('button')].filter(control => !control.disabled);
     controls.forEach(control => control.disabled = true);
     el('status').textContent = '';
-    try { await action(); }
-    catch (error) { el('status').textContent = error.message; }
+    try { await action(e); }
+    catch (error) { showError(error); }
     finally {
       controls.forEach(control => control.disabled = false);
       busy = false;
@@ -32,82 +60,343 @@ function bind(id, event, action) {
   });
 }
 
+// Distinct colour per participant within a room, assigned in order of first appearance.
+const HUES = [205, 25, 145, 280, 0, 50, 175, 320];
+let hues = new Map();
+function hue(participant) {
+  if (!hues.has(participant)) hues.set(participant, HUES[hues.size % HUES.length]);
+  return hues.get(participant);
+}
+
+function roomButton(conversation, prepend = false) {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = conversation.title;
+  button.dataset.id = conversation.id;
+  button.dataset.role = conversation.role;
+  button.addEventListener('click', () => { if (!busy) selectRoom(conversation).catch(showError); });
+  item.append(button);
+  if (prepend) el('rooms').prepend(item); else el('rooms').append(item);
+}
+
 async function loadRooms(append = false) {
   const { conversations, next } = await api(append ? '?after=' + nextRoom : '');
-  if (!append) el('rooms').replaceChildren(new Option('Select a conversation', ''));
-  for (const conversation of conversations) {
-    const option = new Option(conversation.title, conversation.id);
-    option.dataset.role = conversation.role;
-    el('rooms').append(option);
-  }
+  if (!append) el('rooms').replaceChildren();
+  conversations.forEach(conversation => roomButton(conversation));
   nextRoom = next;
   el('more-rooms').hidden = !next;
 }
 
-async function read() {
-  const conversation = el('rooms').value;
-  if (!conversation) return;
-  const page = await api('/' + conversation + '/messages?after=' + after);
-  for (const message of page.messages) {
-    const item = document.createElement('li');
-    const author = document.createElement('small');
-    author.textContent = message.display_name + ' · ' + message.created_at;
-    const text = document.createElement('p');
-    text.textContent = message.body;
-    item.append(author);
-    if (message.email_sender_claims) {
-      const sender = document.createElement('p');
-      sender.textContent = 'Email From claim (unverified): ' + message.email_sender_claims.from;
-      item.append(sender);
-    }
-    item.append(text);
-    el('messages').append(item);
+function showError(error) { if (error.status !== 401) el('status').textContent = error.message; }
+
+function render(message) {
+  const item = document.createElement('li');
+  item.style.setProperty('--hue', hue(message.participant_id));
+  const author = document.createElement('small');
+  const name = document.createElement('strong');
+  name.textContent = message.display_name;
+  const time = document.createElement('time');
+  time.dateTime = message.created_at.replace(' ', 'T') + 'Z';
+  const when = new Date(time.dateTime);
+  time.textContent = Number.isNaN(when.getTime()) ? message.created_at
+    : when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  author.append(name, time);
+  const avatar = document.createElement('span');
+  avatar.className = 'avatar';
+  avatar.setAttribute('aria-hidden', 'true');
+  avatar.textContent = message.display_name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+  item.append(avatar, author);
+  if (message.email_sender_claims) {
+    const sender = document.createElement('p');
+    sender.className = 'claim';
+    sender.textContent = 'Email From claim (unverified): ' + message.email_sender_claims.from;
+    item.append(sender);
   }
-  after = page.next;
-  el('refresh').textContent = page.more ? 'Load more messages' : 'Refresh messages';
+  item.append(markdown(message.body));
+  return item;
 }
 
-async function selectRoom() {
-  after = 0;
+// Render a small Markdown subset using text nodes only. Raw HTML never enters the DOM.
+function markdown(body) {
+  const content = document.createElement('div');
+  content.className = 'message-body';
+  for (const [index, block] of body.split(/^ *```[^\n]*\n?/m).entries()) {
+    if (index % 2) {
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = block;
+      pre.append(code);
+      content.append(pre);
+    } else if (block.trim()) {
+      for (const paragraph of block.trim().split(/\n\s*\n/)) {
+        const text = document.createElement('p');
+        for (const part of paragraph.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g)) {
+          const tag = part.startsWith('`') && part.endsWith('`') && part.length > 2 ? 'code'
+            : part.startsWith('**') && part.endsWith('**') && part.length > 4 ? 'strong'
+            : part.startsWith('*') && part.endsWith('*') && part.length > 2 ? 'em' : null;
+          if (!tag) text.append(part);
+          else {
+            const span = document.createElement(tag);
+            const delimiters = tag === 'strong' ? 2 : 1;
+            span.textContent = part.slice(delimiters, -delimiters);
+            text.append(span);
+          }
+        }
+        content.append(text);
+      }
+    }
+  }
+  return content;
+}
+
+function read(current = selection, initial = false) {
+  if (!current || Date.now() < retryAt) return Promise.resolve();
+  pending++;
+  reads = reads.then(async () => {
+    if (selection !== current || Date.now() < retryAt) return;
+    const page = await api('/' + current.room.id + '/messages?after=' + current.after);
+    if (selection !== current) return;
+    const list = el('messages');
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    page.messages.forEach(message => list.append(render(message)));
+    current.after = page.next;
+    if (page.messages.length && atBottom) list.scrollTop = list.scrollHeight;
+    delay = page.more ? 500 : POLL_MS;
+  }).catch(error => {
+    if (selection !== current) return;
+    if (error.status === 404) {
+      if (initial) preference(lastRoomKey, '');
+      selectRoom(null);
+    }
+    delay = Math.min(Math.max(POLL_MS, delay * 2), 60000);
+    if (error.status !== 429) showError(error);
+  }).finally(() => pending--);
+  return reads;
+}
+
+function poll() {
+  clearTimeout(timer);
+  if (!selection || !(token || session)) return;
+  timer = setTimeout(async () => {
+    if (!pending && document.visibilityState === 'visible') await read();
+    poll();
+  }, Math.max(delay, retryAt - Date.now()));
+}
+
+function showLaunchLinks(links) {
+  const bar = el('launch-links');
+  bar.replaceChildren();
+  bar.hidden = !links?.targets.length;
+  if (!links) return;
+  for (const target of links.targets) {
+    if (target.open_url) {
+      const link = document.createElement('a');
+      link.href = target.open_url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Open in ' + target.label;
+      bar.append(link);
+    }
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'quiet';
+    copy.textContent = 'Copy prompt for ' + target.label;
+    copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(links.prompt); }
+        catch { window.prompt('Copy the join prompt', links.prompt); return; }
+        copy.textContent = 'Copied';
+        setTimeout(() => copy.textContent = 'Copy prompt for ' + target.label, 1500);
+    });
+    bar.append(copy);
+  }
+}
+
+async function selectRoom(conversation) {
+  const current = conversation ? { room: conversation, after: 0 } : null;
+  selection = current;
+  room = conversation;
+  delay = POLL_MS;
+  showLaunchLinks(null);
+  el('members').replaceChildren();
+  hues = new Map();
+  for (const button of el('rooms').querySelectorAll('button')) {
+    button.setAttribute('aria-current', button.dataset.id === conversation?.id ? 'true' : 'false');
+  }
   el('messages').replaceChildren();
-  el('body').value = '';
-  el('room').hidden = !el('rooms').value;
-  el('post').hidden = el('rooms').selectedOptions[0]?.dataset.role === 'reader';
-  await read();
+  el('body').value = drafts.get(conversation?.id)?.text ?? '';
+  el('room').hidden = !conversation;
+  el('empty').hidden = !!conversation;
+  updateSendButton();
+  if (!conversation) { poll(); return; }
+  preference(lastRoomKey, conversation.id);
+  el('room-title').textContent = conversation.title;
+  el('post').hidden = conversation.role === 'reader';
+  if (matchMedia('(max-width: 720px)').matches) setSidebar(false);
+  const path = '/' + conversation.id;
+  const members = api(path + '/members').then(list => {
+    if (selection !== current) return;
+    for (const member of list) {
+      const label = document.createElement('li');
+      label.textContent = member.display_name + ' (' + member.role + ')';
+      el('members').append(label);
+    }
+  }).catch(() => {});
+  const links = conversation.role === 'owner' ? api(path + '/launch').then(result => {
+    if (selection === current) showLaunchLinks(result);
+  }).catch(() => {}) : null;
+  const history = read(current, true);
+  poll();
+  await Promise.all([members, links, history]);
 }
 
-bind('connect', 'submit', async () => {
+async function enter() {
+  el('connect').hidden = true;
+  el('workspace').hidden = false;
+  const last = preference(lastRoomKey);
+  if (last) {
+    const epoch = generation;
+    try {
+      const conversation = await api('/' + encodeURIComponent(last));
+      if (epoch !== generation || room) return;
+      if (![...el('rooms').querySelectorAll('button')].some(button => button.dataset.id === last)) roomButton(conversation, true);
+      await selectRoom(conversation);
+      return;
+    } catch (error) {
+      if (epoch !== generation) return;
+      if (error.status === 404) preference(lastRoomKey, '');
+    }
+  }
+  if (!room) await selectRoom(null);
+}
+
+async function signInOptions() {
+  const config = await fetch('/auth/config').then(response => response.json()).catch(() => ({}));
+  el('sign-in').hidden = !config.browser_login;
+  if (!config.browser_login) el('token-login').open = true;
+}
+
+function disconnect(message = '') {
+  generation++;
+  session = false;
+  token = '';
+  nextRoom = null;
+  retryAt = 0;
+  drafts.clear();
+  sending.clear();
+  selectRoom(null);
+  el('workspace').hidden = true;
+  el('connect').hidden = false;
+  el('rooms').replaceChildren();
+  el('title').value = '';
+  el('status').textContent = message;
+}
+
+bind('token-form', 'submit', async () => {
   token = el('token').value.trim();
   try { await loadRooms(); }
   catch (error) { token = ''; throw error; }
   el('token').value = '';
-  el('connect').hidden = true;
-  el('workspace').hidden = false;
-  await selectRoom();
+  await enter();
 });
-bind('disconnect', 'click', () => {
-  token = '';
-  nextRoom = null;
-  el('workspace').hidden = true;
-  el('connect').hidden = false;
-  el('rooms').replaceChildren();
-  el('messages').replaceChildren();
-  el('body').value = '';
-  el('title').value = '';
+bind('disconnect', 'click', async () => {
+  if (session) {
+    const response = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Sign-out failed. Try again.');
+    session = false;
+  }
+  disconnect();
 });
+
+// On load: resume a cookie session if there is one, otherwise offer sign-in.
+async function start() {
+  const outcome = new URLSearchParams(location.search).get('login');
+  if (outcome) {
+    history.replaceState(null, '', '/');
+    el('status').textContent = outcome === 'not_enrolled'
+      ? 'Signed in, but this account is not enrolled as an OCP participant.'
+      : 'Sign-in did not complete. Try again.';
+  }
+  const options = signInOptions();
+  try {
+    await loadRooms();
+    session = true;
+    await enter();
+    return;
+  } catch {
+    session = false;
+  }
+  await options;
+}
+start().finally(() => { starting = false; });
 bind('create', 'submit', async () => {
-  const conversation = await api('', 'POST', { title: el('title').value });
-  const option = new Option(conversation.title, conversation.id, false, true);
-  option.dataset.role = 'owner';
-  el('rooms').add(option, 1);
+  const conversation = { ...await api('', 'POST', { title: el('title').value }), role: 'owner' };
+  roomButton(conversation, true);
   el('title').value = '';
-  await selectRoom();
+  await selectRoom(conversation);
 });
-bind('rooms', 'change', selectRoom);
+bind('launch', 'click', async () => {
+  if (!el('title').reportValidity()) return;
+  const result = await api('/launch', 'POST', { title: el('title').value });
+  const conversation = { id: result.id, title: result.title, role: 'owner' };
+  roomButton(conversation, true);
+  el('title').value = '';
+  await selectRoom(conversation);
+  if (room === conversation) el('status').textContent = 'Session launched. Post your opening message, then open each participant.';
+});
 bind('more-rooms', 'click', () => loadRooms(true));
-bind('refresh', 'click', read);
-bind('post', 'submit', async () => {
-  await api('/' + el('rooms').value + '/messages', 'POST', { body: el('body').value });
-  el('body').value = '';
-  await read();
+function updateSendButton() {
+  el('send').disabled = !!room && sending.has(room.id);
+}
+
+el('body').addEventListener('input', () => {
+  if (room) drafts.set(room.id, { text: el('body').value });
 });
+el('post').addEventListener('submit', async event => {
+  event.preventDefault();
+  const current = selection;
+  if (!current || sending.has(current.room.id)) return;
+  const id = current.room.id;
+  const epoch = generation;
+  const draft = drafts.get(id);
+  sending.add(id);
+  updateSendButton();
+  try {
+    await api('/' + id + '/messages', 'POST', { body: el('body').value });
+    if (epoch !== generation) return;
+    if (drafts.get(id) === draft) {
+      drafts.delete(id);
+      if (room?.id === id) el('body').value = '';
+    }
+    if (selection === current && !pending) await read(current);
+  } catch (error) {
+    if (selection === current) showError(error);
+  } finally {
+    if (epoch === generation) {
+      sending.delete(id);
+      updateSendButton();
+    }
+  }
+});
+el('body').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    el('post').requestSubmit();
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') poll();
+});
+
+function setSidebar(open) {
+  el('workspace').classList.toggle('sidebar-closed', !open);
+  el('sidebar-toggle').setAttribute('aria-expanded', String(open));
+}
+el('sidebar-toggle').addEventListener('click', () => setSidebar(el('workspace').classList.contains('sidebar-closed')));
+el('theme-toggle').addEventListener('click', () => {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const effective = document.documentElement.dataset.theme || (dark ? 'dark' : 'light');
+  document.documentElement.dataset.theme = effective === 'dark' ? 'light' : 'dark';
+  preference('ocp-theme', document.documentElement.dataset.theme);
+});
+document.documentElement.dataset.theme = preference('ocp-theme') || '';

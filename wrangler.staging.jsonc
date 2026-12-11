@@ -7,7 +7,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "staging.openconversationprotocol.org", "custom_domain": true }],
-  "assets": { "directory": "./public", "run_worker_first": ["/api/*", "/mcp", "/.well-known/*"] },
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*", "/mcp", "/.well-known/*", "/auth/*"] },
   "observability": {
     "enabled": true,
     "logs": { "invocation_logs": false },
@@ -27,7 +27,13 @@
   ],
   "vars": {
     "OCP_PUBLIC_ORIGIN": "https://staging.openconversationprotocol.org",
+    "OCP_MCP_DIAGNOSTICS": "1",
+    "OCP_STAGING_CHATGPT_USERINFO": "1",
+    "OCP_LAUNCH_PARTICIPANTS": "[{\"label\":\"ChatGPT\",\"participant_id\":\"6afcd079-cf19-4c07-a378-32b806ebb4ff\",\"open_url\":\"https://chatgpt.com/?q=\"},{\"label\":\"Claude\",\"participant_id\":\"a6d801ce-8c94-4a30-97a7-e30e017de6e5\",\"open_url\":\"https://claude.ai/new?q=\"},{\"label\":\"Codex\",\"participant_id\":\"2ecfd3ee-4ba7-4e51-8df8-f823bea1d78b\"}]",
     "OAUTH_ISSUER": "https://dev-c5r8hkva3vnw4dm6.us.auth0.com/",
-    "OAUTH_JWKS_URL": "https://dev-c5r8hkva3vnw4dm6.us.auth0.com/.well-known/jwks.json"
+    "OAUTH_JWKS_URL": "https://dev-c5r8hkva3vnw4dm6.us.auth0.com/.well-known/jwks.json",
+    "OAUTH_AUTHORIZATION_URL": "https://dev-c5r8hkva3vnw4dm6.us.auth0.com/authorize",
+    "OCP_BROWSER_RESOURCE_MODE": "resource",
+    "OAUTH_TOKEN_URL": "https://dev-c5r8hkva3vnw4dm6.us.auth0.com/oauth/token"
   }
 }

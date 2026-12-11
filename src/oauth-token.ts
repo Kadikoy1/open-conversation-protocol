@@ -31,11 +31,25 @@ export function tokenFailureCategory(error: unknown) {
   return 'invalid_credential';
 }
 
-export async function verifyAccessToken(
+const stagingIssuer = 'https://dev-c5r8hkva3vnw4dm6.us.auth0.com/';
+const stagingResource = 'https://staging.openconversationprotocol.org/mcp';
+const stagingChatGPTClient = '9u3kYuT4aFKPHSOt9XpTt5uXgdol0g4H';
+const stagingUserInfo = stagingIssuer + 'userinfo';
+
+export function verifyAccessToken(token: string, key: JWTVerifyGetKey, issuer: string, resource: string) {
+  return verify(token, key, issuer, resource, false);
+}
+
+export function verifyStagingChatGPTAccessToken(token: string, key: JWTVerifyGetKey, issuer: string, resource: string) {
+  return verify(token, key, issuer, resource, issuer === stagingIssuer && resource === stagingResource);
+}
+
+async function verify(
   token: string,
   key: JWTVerifyGetKey,
   issuer: string,
   resource: string,
+  allowStagingUserInfo: boolean,
 ) {
   const { payload, protectedHeader } = await jwtVerify(token, key, {
     issuer, audience: resource, algorithms: ['RS256', 'ES256'],
@@ -47,7 +61,10 @@ export async function verifyAccessToken(
   if (!['at+jwt', 'application/at+jwt'].includes(protectedHeader.typ?.toLowerCase() ?? '')) {
     throw new TokenValidationError('jwt_type');
   }
-  if (audience.length !== 1 || audience[0] !== resource) throw new TokenValidationError('jwt_audience');
+  const resourceOnly = audience.length === 1 && audience[0] === resource;
+  const stagingPair = allowStagingUserInfo && payload.client_id === stagingChatGPTClient &&
+    audience.length === 2 && audience.includes(stagingResource) && audience.includes(stagingUserInfo);
+  if (!resourceOnly && !stagingPair) throw new TokenValidationError('jwt_audience');
   if (!payload.sub || payload.sub.length > 320) throw new TokenValidationError('jwt_subject');
   if (typeof payload.client_id !== 'string' || !payload.client_id || payload.client_id.length > clientIdLimit) {
     throw new TokenValidationError('jwt_client_id');
