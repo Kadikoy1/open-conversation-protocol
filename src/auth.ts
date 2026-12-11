@@ -1,11 +1,12 @@
 import { createRemoteJWKSet } from 'jose';
 import { HttpError } from './http.ts';
-import { tokenFailureCategory, verifyAccessToken } from './oauth-token.ts';
+import { tokenFailureCategory, verifyAccessToken, verifyStagingChatGPTAccessToken } from './oauth-token.ts';
 
 export type Env = Pick<Cloudflare.Env, 'DB' | 'REQUEST_LIMIT' | 'PARTICIPANT_LIMIT'> & {
   OCP_ADMIN_TOKEN?: string;
   OCP_PUBLIC_ORIGIN?: string;
   OCP_MCP_DIAGNOSTICS?: string;
+  OCP_STAGING_CHATGPT_USERINFO?: string;
   OAUTH_ISSUER?: string;
   OAUTH_JWKS_URL?: string;
   AGENTMAIL_WEBHOOK_SECRET?: string;
@@ -94,7 +95,10 @@ export async function authenticate(request: Request, env: Env, mcp = false) {
 
   let claims;
   try {
-    claims = await verifyAccessToken(token, createRemoteJWKSet(config.jwks, { timeoutDuration: 3000 }), config.issuer, config.resource);
+    const url = new URL(request.url);
+    const verify = env.OCP_STAGING_CHATGPT_USERINFO === '1' && url.origin + url.pathname === config.resource
+      ? verifyStagingChatGPTAccessToken : verifyAccessToken;
+    claims = await verify(token, createRemoteJWKSet(config.jwks, { timeoutDuration: 3000 }), config.issuer, config.resource);
   } catch (error) {
     throw new HttpError(401, 'Invalid or expired access token', tokenFailureCategory(error));
   }

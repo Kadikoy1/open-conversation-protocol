@@ -447,6 +447,7 @@ test('browser resumes a session cookie on load and signs out', async ({ page, re
   await page.goto('/?login=not_enrolled');
   await expect(page.getByText('not enrolled as an OCP participant')).toBeVisible();
   await expect(page).toHaveURL(baseURL + '/');
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 
