@@ -1,7 +1,6 @@
 const el = id => document.getElementById(id);
 const POLL_MS = 2500;
 let token = '';
-let session = false;
 let nextRoom = null;
 let room = null;
 let selection = null;
@@ -18,7 +17,6 @@ function preference(key, value) {
   } catch { return null; }
 }
 let busy = false;
-let starting = true;
 let reads = Promise.resolve();
 let pending = 0;
 let timer = null;
@@ -28,12 +26,12 @@ async function api(path, method = 'GET', data) {
   const response = await fetch('/api/conversations' + path, {
     method,
     headers: token ? { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
+    credentials: 'omit',
     body: data === undefined ? undefined : JSON.stringify(data),
   });
   const result = await response.json();
   if (!response.ok) {
-    if (epoch === generation && response.status === 401 && (session || token)) disconnect('Your session expired. Sign in again.');
+    if (epoch === generation && response.status === 401 && token) disconnect('Your participant token is invalid or expired. Connect again.');
     if (epoch === generation && response.status === 429) {
       const seconds = Number(response.headers.get('Retry-After')) || 60;
       retryAt = Math.max(retryAt, Date.now() + seconds * 1000);
@@ -46,7 +44,7 @@ async function api(path, method = 'GET', data) {
 function bind(id, event, action) {
   el(id).addEventListener(event, async e => {
     e.preventDefault();
-    if (busy || starting) return;
+    if (busy) return;
     busy = true;
     const controls = [...document.querySelectorAll('button')].filter(control => !control.disabled);
     controls.forEach(control => control.disabled = true);
@@ -177,7 +175,7 @@ function read(current = selection, initial = false) {
 
 function poll() {
   clearTimeout(timer);
-  if (!selection || !(token || session)) return;
+  if (!selection || !token) return;
   timer = setTimeout(async () => {
     if (!pending && document.visibilityState === 'visible') await read();
     poll();
@@ -270,15 +268,8 @@ async function enter() {
   if (!room) await selectRoom(null);
 }
 
-async function signInOptions() {
-  const config = await fetch('/auth/config').then(response => response.json()).catch(() => ({}));
-  el('sign-in').hidden = !config.browser_login;
-  if (!config.browser_login) el('token-login').open = true;
-}
-
 function disconnect(message = '') {
   generation++;
-  session = false;
   token = '';
   nextRoom = null;
   retryAt = 0;
@@ -295,40 +286,12 @@ function disconnect(message = '') {
 bind('token-form', 'submit', async () => {
   token = el('token').value.trim();
   try { await loadRooms(); }
-  catch (error) { token = ''; throw error; }
+  catch (error) { token = ''; el('token').value = ''; throw error; }
   el('token').value = '';
   await enter();
 });
-bind('disconnect', 'click', async () => {
-  if (session) {
-    const response = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (!response.ok) throw new Error('Sign-out failed. Try again.');
-    session = false;
-  }
-  disconnect();
-});
+bind('disconnect', 'click', () => disconnect());
 
-// On load: resume a cookie session if there is one, otherwise offer sign-in.
-async function start() {
-  const outcome = new URLSearchParams(location.search).get('login');
-  if (outcome) {
-    history.replaceState(null, '', '/');
-    el('status').textContent = outcome === 'not_enrolled'
-      ? 'Signed in, but this account is not enrolled as an OCP participant.'
-      : 'Sign-in did not complete. Try again.';
-  }
-  const options = signInOptions();
-  try {
-    await loadRooms();
-    session = true;
-    await enter();
-    return;
-  } catch {
-    session = false;
-  }
-  await options;
-}
-start().finally(() => { starting = false; });
 bind('create', 'submit', async () => {
   const conversation = { ...await api('', 'POST', { title: el('title').value }), role: 'owner' };
   roomButton(conversation, true);

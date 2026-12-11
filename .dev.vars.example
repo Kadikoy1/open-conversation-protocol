@@ -8,9 +8,3 @@ OCP_ADMIN_TOKEN=
 # AGENTMAIL_WEBHOOK_SECRET=
 # Optional one-click session launch: JSON array of {label, participant_id, open_url?}
 # OCP_LAUNCH_PARTICIPANTS=[{"label":"ChatGPT","participant_id":"<uuid>","open_url":"https://chatgpt.com/?q="},{"label":"Claude","participant_id":"<uuid>","open_url":"https://claude.ai/new?q="},{"label":"Codex","participant_id":"<uuid>"}]
-# Optional browser sign-in (requires the OAuth settings above)
-# OAUTH_AUTHORIZATION_URL=https://login.example.com/authorize
-# OAUTH_TOKEN_URL=https://login.example.com/oauth/token
-# OCP_BROWSER_RESOURCE_MODE=audience
-# OCP_BROWSER_CLIENT_ID=
-# OCP_BROWSER_CLIENT_SECRET=

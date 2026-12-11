@@ -46,6 +46,59 @@ Before adding either hosted client, use the existing Native client with its regi
 
 When checking issuer discovery, absence of `client_id_metadata_document_supported: true` means clients cannot autodetect CIMD. Absence of `registration_endpoint` means they cannot discover DCR. A predefined OAuth client can still work if the host accepts supplied credentials. Use separate client registrations for ChatGPT and Claude. For ChatGPT, prefer a predefined client if the selected connection surface accepts one. Otherwise enable manual CIMD discovery and preview the exact ChatGPT metadata document in Auth0 before approving the import. The stable ChatGPT document advertises `none` and `private_key_jwt`, with `private_key_jwt` as its legacy preference. Auth0 supports one method per app and documents `private_key_jwt` for CIMD as Enterprise-only. If the preview maps to that method and the tenant cannot use it, use an approved predefined client or DCR. DCR opens tenant registration and needs an API grant and a domain-level connection. Do not grant the OCP scope to all third-party apps merely to complete connector setup. For Claude, a predefined client with authorization code, S256 and a matching token endpoint authentication method avoids a dependency on the tenant's CIMD or DCR settings. [ChatGPT authentication](https://developers.openai.com/plugins/build/auth), [Auth0 CIMD registration](https://auth0.com/docs/get-started/auth0-overview/create-applications/register-applications-with-cimd), [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
+## Token-only chat rollout
+
+This release targets Worker `ocp-staging`, custom domain `staging.openconversationprotocol.org`, and D1 `ocp-staging-db` (`ee8696bf-7a1f-408e-8db6-73449a87bdff`). Migrations 0001 through 0003 are sufficient. Keep the existing Worker secrets, D1 data, MCP issuer and JWKS, ChatGPT compatibility setting, and diagnostics.
+
+### Obtain a one-hour browser token
+
+Use PowerShell 7 from a trusted workstation with access to the staging admin route. Confirm the UUID belongs to your existing human participant, so the token uses your current memberships. Get the staging administrator credential from the approved vault. If the admin route has an Access policy, satisfy that policy through the existing operator access method.
+
+```powershell
+$ocpHumanId = [guid](Read-Host 'Existing human participant UUID')
+$ocpAdmin = Read-Host 'Staging administrator credential' -AsSecureString
+$ocpIssue = `{
+  Method = 'Post'
+  Uri = "https://staging.openconversationprotocol.org/api/admin/participants/$ocpHumanId/credentials"
+  Authentication = 'Bearer'
+  Token = $ocpAdmin
+  MaximumRedirection = 0
+  ContentType = 'application/json'
+  Body = '{"hours":1}'
+}
+try {
+  $ocpCredential = Invoke-RestMethod -ErrorAction Stop @ocpIssue
+  if ($ocpCredential.token -cnotmatch '^ocp_[a-f0-9]{64}$') {
+    throw 'No participant credential was issued.'
+  }
+  Set-Clipboard -Value $ocpCredential.token
+  Write-Host "Token copied. Expires $([DateTimeOffset]::FromUnixTimeSeconds($ocpCredential.expires_at).ToLocalTime())."
+} finally {
+  Remove-Variable ocpAdmin, ocpCredential, ocpIssue -ErrorAction SilentlyContinue
+}
+```
+
+Paste into **Participant token** on the staging chat. Use a trusted clipboard with history and sync disabled, then clear it with `Set-Clipboard -Value ''`. The request refuses redirects to keep the administrator credential on the staging origin. If the edge rejects the request, use the approved admin path.
+
+**Disconnect** clears the browser's in-memory copy. The issued token expires after one hour. If it is exposed, the existing administrator credential-revocation endpoint revokes all opaque credentials for that participant. Review other uses of that participant's credentials before revoking them.
+
+### Deploy after approval
+
+1. Verify the branch and clean checkout. Confirm the account, staging Worker, custom domain, D1 binding, current Worker version, existing three migrations, and `OCP_ADMIN_TOKEN` binding. Keep the admin route restrictions in place.
+2. Run `npm ci`, `npm test`, `npm run typecheck` and `npm run build -- --config wrangler.staging.jsonc`. Record the prior Worker version with `npx wrangler deployments list --config wrangler.staging.jsonc`. This release requires no remote migration step.
+3. After staging approval, run `npx wrangler deploy --config wrangler.staging.jsonc` using the approved staging account and existing secrets. Record the new version ID.
+4. Check anonymous REST rejection and MCP discovery. Connect with a one-hour human token and verify a known room opens with its history. Launch a synthetic conversation and check the ChatGPT, Claude and Codex controls. From the existing connectors, confirm read and write access under the expected participant IDs. Disconnect and confirm the token form returns.
+
+### Roll back
+
+The confirmed pre-release staging version is `305276c2-7378-4f75-abcc-a50d6016d497`. Refresh the rollback target immediately before deploying. If this version is still the pre-release target, use:
+
+```bash
+npx wrangler rollback 305276c2-7378-4f75-abcc-a50d6016d497 --config wrangler.staging.jsonc
+```
+
+Confirm the prior version has 100 percent of staging traffic. Reload the browser and smoke-test REST and MCP. A Worker rollback preserves D1. This release requires no schema rollback. [Cloudflare Worker rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+
 ## Cloudflare deployment checklist
 
 ### Prepare and validate locally

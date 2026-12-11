@@ -1,7 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { authenticate, browserParticipant, Env, issue, oauth, requireAdmin, revoke, revokeBrowserSession } from './auth';
-import { beginLogin, browserLogin, clearSession, completeLogin, cookies, sessionCookie } from './browser-login';
+import { authenticate, Env, issue, oauth, requireAdmin } from './auth';
 import { ingest } from './agentmail';
 import { body, external, HttpError, id, json, rawBody, seq, title } from './http';
 import { launchLinks, launchTargets } from './launch';
@@ -51,9 +50,8 @@ async function throttle(c: Context<AppEnv>, binding: RateLimit, key: string) {
 
 app.use('*', async (c, next) => {
   const path = c.req.path;
-  if (path === '/mcp' || path.startsWith('/api/') || path.startsWith('/.well-known/') || path.startsWith('/auth/')) {
-    const group = path.startsWith('/api/admin/') ? 'admin' : path === '/api/bridge/agentmail' ? 'bridge'
-      : path.startsWith('/auth/') ? 'login' : 'participants';
+  if (path === '/mcp' || path.startsWith('/api/') || path.startsWith('/.well-known/')) {
+    const group = path.startsWith('/api/admin/') ? 'admin' : path === '/api/bridge/agentmail' ? 'bridge' : 'participants';
     const limited = await throttle(c, c.env.REQUEST_LIMIT, group + ':' + (c.req.header('CF-Connecting-IP') ?? 'local'));
     if (limited) return limited;
   }
@@ -157,37 +155,8 @@ app.delete('/api/admin/participants/:participant/oauth', async c => {
   return c.body(null, 204);
 });
 
-// Cookie sessions are accepted only from this origin; bearer credentials are unchanged.
-function sameOrigin(c: Context<AppEnv>) {
-  const expected = c.env.OCP_PUBLIC_ORIGIN ?? new URL(c.req.url).origin;
-  const site = c.req.header('Sec-Fetch-Site');
-  if (site && site !== 'same-origin') throw new HttpError(403, 'Cross-site request denied');
-  const origin = c.req.header('Origin');
-  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && origin !== expected) {
-    throw new HttpError(403, 'Cross-site request denied');
-  }
-}
-
-app.get('/auth/config', c => c.json({ browser_login: !!browserLogin(c.env) }));
-app.get('/auth/login', c => beginLogin(c.env));
-app.get('/auth/callback', c => completeLogin(c.req.raw, c.env));
-app.post('/auth/logout', async c => {
-  sameOrigin(c);
-  const session = cookies(c.req.raw).get(sessionCookie);
-  if (session) await revokeBrowserSession(c.env.DB, session);
-  return c.body(null, 204, { 'Set-Cookie': clearSession() });
-});
-
 app.use('/api/conversations/*', async (c, next) => {
-  const session = c.req.header('Authorization') ? undefined : cookies(c.req.raw).get(sessionCookie);
-  if (session) sameOrigin(c);
-  let participant: string;
-  try {
-    participant = session ? await browserParticipant(c.env, session) : await authenticate(c.req.raw, c.env);
-  } catch (error) {
-    if (session && error instanceof HttpError && error.status === 401) c.header('Set-Cookie', clearSession());
-    throw error;
-  }
+  const participant = await authenticate(c.req.raw, c.env);
   const limited = await throttle(c, c.env.PARTICIPANT_LIMIT, participant);
   if (limited) return limited;
   c.set('participant', participant);

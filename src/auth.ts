@@ -11,11 +11,6 @@ export type Env = Pick<Cloudflare.Env, 'DB' | 'REQUEST_LIMIT' | 'PARTICIPANT_LIM
   OAUTH_JWKS_URL?: string;
   AGENTMAIL_WEBHOOK_SECRET?: string;
   OCP_LAUNCH_PARTICIPANTS?: string;
-  OAUTH_AUTHORIZATION_URL?: string;
-  OAUTH_TOKEN_URL?: string;
-  OCP_BROWSER_CLIENT_ID?: string;
-  OCP_BROWSER_CLIENT_SECRET?: string;
-  OCP_BROWSER_RESOURCE_MODE?: string;
 };
 
 const encoder = new TextEncoder();
@@ -80,10 +75,6 @@ export async function opaque(db: D1Database, token: string) {
   throw new HttpError(401, 'Invalid or expired credential');
 }
 
-export async function revoke(db: D1Database, token: string) {
-  if (opaqueToken.test(token)) await db.prepare('DELETE FROM credentials WHERE digest=?').bind(await digest(token)).run();
-}
-
 export async function authenticate(request: Request, env: Env, mcp = false) {
   const token = bearer(request);
   if (!token || token.length > 8192) {
@@ -110,35 +101,4 @@ export async function authenticate(request: Request, env: Env, mcp = false) {
   `).bind(config.issuer, claims.clientId, claims.subject).first<string>('participant_id');
   if (!participant) throw new HttpError(403, 'OAuth participant and client are not enrolled');
   return participant;
-}
-
-export async function issueBrowserSession(db: D1Database, issuer: string, clientId: string, subject: string, hours: number) {
-  const token = 'ocp_' + Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-  const expires = Math.floor(Date.now() / 1000) + hours * 3600;
-  const result = await db.prepare(`
-    INSERT INTO browser_sessions(digest, expires_at, issuer, client_id, subject)
-    SELECT ?,?,e.issuer,e.client_id,e.subject FROM oauth_enrollments e
-    JOIN participants p ON p.id=e.participant_id
-    WHERE e.issuer=? AND e.client_id=? AND e.subject=? AND p.kind<>'bridge'
-  `).bind(await digest(token), expires, issuer, clientId, subject).run();
-  return result.meta.changes ? token : null;
-}
-
-export async function browserParticipant(env: Env, token: string) {
-  const config = oauth(env);
-  if (config && opaqueToken.test(token)) {
-    const row = await env.DB.prepare(`
-      SELECT e.participant_id FROM browser_sessions s
-      JOIN oauth_enrollments e USING (issuer, client_id, subject)
-      JOIN participants p ON p.id=e.participant_id
-      WHERE s.digest=? AND s.expires_at>? AND s.issuer=? AND s.client_id=? AND p.kind<>'bridge'
-    `).bind(await digest(token), Math.floor(Date.now() / 1000), config.issuer,
-      env.OCP_BROWSER_CLIENT_ID?.trim() ?? '').first<string>('participant_id');
-    if (row) return row;
-  }
-  throw new HttpError(401, 'Invalid or expired session');
-}
-
-export async function revokeBrowserSession(db: D1Database, token: string) {
-  if (opaqueToken.test(token)) await db.prepare('DELETE FROM browser_sessions WHERE digest=?').bind(await digest(token)).run();
 }
