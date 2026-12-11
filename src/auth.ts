@@ -1,14 +1,16 @@
 import { createRemoteJWKSet } from 'jose';
 import { HttpError } from './http.ts';
-import { tokenFailureCategory, verifyAccessToken } from './oauth-token.ts';
+import { tokenFailureCategory, verifyAccessToken, verifyStagingChatGPTAccessToken } from './oauth-token.ts';
 
 export type Env = Pick<Cloudflare.Env, 'DB' | 'REQUEST_LIMIT' | 'PARTICIPANT_LIMIT'> & {
   OCP_ADMIN_TOKEN?: string;
   OCP_PUBLIC_ORIGIN?: string;
   OCP_MCP_DIAGNOSTICS?: string;
+  OCP_STAGING_CHATGPT_USERINFO?: string;
   OAUTH_ISSUER?: string;
   OAUTH_JWKS_URL?: string;
   AGENTMAIL_WEBHOOK_SECRET?: string;
+  OCP_LAUNCH_PARTICIPANTS?: string;
 };
 
 const encoder = new TextEncoder();
@@ -62,24 +64,32 @@ export function oauth(env: Env) {
   };
 }
 
+const opaqueToken = /^ocp_[a-f0-9]{64}$/;
+
+export async function opaque(db: D1Database, token: string) {
+  if (!opaqueToken.test(token)) throw new HttpError(401, 'Invalid or expired credential');
+  const participant = await db.prepare(
+    'SELECT participant_id FROM credentials WHERE digest=? AND expires_at>?'
+  ).bind(await digest(token), Math.floor(Date.now() / 1000)).first<string>('participant_id');
+  if (participant) return participant;
+  throw new HttpError(401, 'Invalid or expired credential');
+}
+
 export async function authenticate(request: Request, env: Env, mcp = false) {
   const token = bearer(request);
   if (!token || token.length > 8192) {
     throw new HttpError(401, 'Participant credential required', request.headers.has('authorization') ? 'invalid_bearer_format' : undefined);
   }
-  if (/^ocp_[a-f0-9]{64}$/.test(token)) {
-    const participant = await env.DB.prepare(
-      'SELECT participant_id FROM credentials WHERE digest=? AND expires_at>?'
-    ).bind(await digest(token), Math.floor(Date.now() / 1000)).first<string>('participant_id');
-    if (participant) return participant;
-    throw new HttpError(401, 'Invalid or expired credential');
-  }
+  if (opaqueToken.test(token)) return opaque(env.DB, token);
   const config = mcp ? oauth(env) : null;
   if (!config) throw new HttpError(401, 'Invalid credential');
 
   let claims;
   try {
-    claims = await verifyAccessToken(token, createRemoteJWKSet(config.jwks, { timeoutDuration: 3000 }), config.issuer, config.resource);
+    const url = new URL(request.url);
+    const verify = env.OCP_STAGING_CHATGPT_USERINFO === '1' && url.origin + url.pathname === config.resource
+      ? verifyStagingChatGPTAccessToken : verifyAccessToken;
+    claims = await verify(token, createRemoteJWKSet(config.jwks, { timeoutDuration: 3000 }), config.issuer, config.resource);
   } catch (error) {
     throw new HttpError(401, 'Invalid or expired access token', tokenFailureCategory(error));
   }

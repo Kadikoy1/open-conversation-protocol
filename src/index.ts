@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate, Env, issue, oauth, requireAdmin } from './auth';
 import { ingest } from './agentmail';
 import { body, external, HttpError, id, json, rawBody, seq, title } from './http';
+import { launchLinks, launchTargets } from './launch';
 import { mcp } from './mcp';
 import { rpcMethod, responseCategory } from './mcp-diagnostics';
 import { Store } from './store';
@@ -168,6 +169,26 @@ app.get('/api/conversations', async c => {
 app.post('/api/conversations', async c => {
   const data = await json(c.req.raw, z.object({ title }).strict());
   return c.json(await new Store(c.env.DB, c.get('participant')).create(data.title), 201);
+});
+app.post('/api/conversations/launch', async c => {
+  const data = await json(c.req.raw, z.object({ title, brief: body.optional() }).strict());
+  const targets = launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS);
+  const store = new Store(c.env.DB, c.get('participant'));
+  const conversation = await store.launch(data.title, targets.map(target => target.participant_id), data.brief);
+  return c.json({ ...conversation, ...launchLinks(targets, conversation, await store.members(conversation.id)) }, 201);
+});
+app.get('/api/conversations/:id', async c => {
+  return c.json(await new Store(c.env.DB, c.get('participant')).conversation(id.parse(c.req.param('id'))));
+});
+app.get('/api/conversations/:id/members', async c => {
+  return c.json(await new Store(c.env.DB, c.get('participant')).members(id.parse(c.req.param('id'))));
+});
+app.get('/api/conversations/:id/launch', async c => {
+  const store = new Store(c.env.DB, c.get('participant'));
+  const conversation = await store.conversation(id.parse(c.req.param('id')));
+  if (conversation.role !== 'owner') throw new HttpError(403, 'Owner access required');
+  const targets = c.env.OCP_LAUNCH_PARTICIPANTS ? launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS) : [];
+  return c.json(launchLinks(targets, conversation, await store.members(conversation.id)));
 });
 app.get('/api/conversations/:id/messages', async c => {
   const after = z.string().regex(/^\d+$/).transform(Number).pipe(seq).parse(c.req.query('after') ?? '0');
