@@ -15,6 +15,46 @@ export class Store {
     return { id, title };
   }
 
+  // Create a conversation with the configured launch participants as writers, in one transaction.
+  async launch(title: string, writers: string[], brief?: string) {
+    const unique = [...new Set(writers.filter(writer => writer !== this.participant))];
+    const marks = unique.map(() => '?').join(',');
+    const found = unique.length ? await this.db.prepare(
+      `SELECT COUNT(*) AS n FROM participants WHERE kind<>'bridge' AND id IN (${marks})`,
+    ).bind(...unique).first<{ n: number }>() : { n: 0 };
+    if (found?.n !== unique.length) throw new HttpError(409, 'Launch participant unavailable');
+    const id = crypto.randomUUID();
+    await this.db.batch([
+      this.db.prepare('INSERT INTO conversations(id,title) VALUES (?,?)').bind(id, title),
+      this.db.prepare("INSERT INTO memberships VALUES (?,?,'owner')").bind(id, this.participant),
+      ...unique.map(writer => this.db.prepare("INSERT INTO memberships VALUES (?,?,'writer')").bind(id, writer)),
+      ...(brief ? [this.db.prepare('INSERT INTO messages(id,conversation_id,participant_id,body) VALUES (?,?,?,?)')
+        .bind(crypto.randomUUID(), id, this.participant, brief)] : []),
+    ]);
+    return { id, title };
+  }
+
+  async conversation(conversation: string) {
+    const row = await this.db.prepare(`
+      SELECT c.id,c.title,m.role FROM memberships m JOIN conversations c ON c.id=m.conversation_id
+      WHERE m.conversation_id=? AND m.participant_id=?
+    `).bind(conversation, this.participant).first<{ id: string; title: string; role: Role }>();
+    if (!row) throw new HttpError(404, 'Conversation unavailable');
+    return row;
+  }
+
+  async members(conversation: string) {
+    const { results } = await this.db.prepare(`
+      SELECT p.id, p.display_name, p.kind, m.role FROM memberships caller
+      JOIN memberships m ON m.conversation_id=caller.conversation_id
+      JOIN participants p ON p.id=m.participant_id
+      WHERE caller.conversation_id=? AND caller.participant_id=?
+      ORDER BY p.display_name, p.id
+    `).bind(conversation, this.participant).all<{ id: string; display_name: string; kind: Kind; role: Role }>();
+    if (!results.length) throw new HttpError(404, 'Conversation unavailable');
+    return results;
+  }
+
   async list(after = '') {
     const rows = await this.db.prepare(`
       SELECT c.id,c.title,c.created_at,m.role FROM memberships m

@@ -87,6 +87,46 @@ Run each mode separately. Open the Auth0 authorization URL shown in the terminal
 
 The runner sends `resource` on both requests in resource mode and sends `audience` only on the authorization request in audience mode. If only audience mode passes, check Auth0's Resource Parameter Compatibility Profile. If both pass, check the tenant's default audience before concluding which parameter selected OCP. Successful output includes only verified claims and the result. The access token and authorization code are neither logged nor saved. The runner validates the token locally using the OCP verifier and the issuer's public keys. These two commands validate locally. For the opt-in read-only staging MCP check and the administrator enrolment command, follow the [authenticated smoke test](docs/staging.md#first-read-only-authenticated-mcp-smoke-test).
 
+## Browser sign-in
+
+With OAuth configured, the browser signs in through the issuer instead of a pasted token. **Sign in** sends the user to the issuer's login page. The Worker runs the authorization-code flow with S256 PKCE, verifies the returned access token with the same verifier as MCP, and maps the enrolled issuer, client and subject to a participant. It then issues a 12-hour opaque OCP credential in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie (`__Host-ocp_session`). The issuer's access token is not passed to the browser. **Sign out** revokes the browser session. Removing an OAuth enrolment revokes the associated browser sessions. The participant-token form remains available.
+
+| Variable | Value |
+| --- | --- |
+| `OAUTH_AUTHORIZATION_URL` | The issuer's HTTPS authorization endpoint. |
+| `OAUTH_TOKEN_URL` | The issuer's HTTPS token endpoint. |
+| `OCP_BROWSER_CLIENT_ID` | The browser client's ID. |
+| `OCP_BROWSER_CLIENT_SECRET` | Optional. Set with `wrangler secret put` for a confidential client. Omit for a public PKCE client. |
+
+Requests authenticated by the session cookie must come from the configured origin. The Worker refuses them when `Sec-Fetch-Site` is not `same-origin`, and refuses non-GET requests whose `Origin` differs from `OCP_PUBLIC_ORIGIN`. Bearer-token requests are unchanged. A failed sign-in redirects to `/?login=failed`, or `/?login=not_enrolled` when the issuer accepted the user but no enrolment matches. The Worker logs only the failure category.
+
+### Set up browser sign-in on Auth0
+
+1. In Auth0 tenant `dev-c5r8hkva3vnw4dm6.us.auth0.com`, create a staging **Regular Web Application**. Enable the Authorization Code grant, select **Client Secret (Post)**, and set **Allowed Callback URLs** to `https://staging.openconversationprotocol.org/auth/callback`. Enable the connection used by the intended staging users.
+2. Authorise the application for user access to the existing API with identifier `https://staging.openconversationprotocol.org/mcp`. Grant `ocp:access` to the application and to the staging user's role when RBAC is enabled. Keep the RFC 9068 access-token profile. The checked-in staging config selects `OCP_BROWSER_RESOURCE_MODE=resource`, the mode verified for staging's Native client. Keep Auth0's Resource Parameter Compatibility Profile enabled. For a separate audience-mode check, `OCP_BROWSER_RESOURCE_MODE=audience` sends `audience` only on the authorization request. Both modes require the same signed token claims.
+3. Configure `OCP_BROWSER_CLIENT_ID` in `wrangler.staging.jsonc`. Apply `0004_browser_sessions.sql` to staging D1 during the approved rollout and stage `OCP_BROWSER_CLIENT_SECRET` through the approved Worker version and deployment workflow. Wrangler's `secret put` deploys immediately.
+4. Using the authenticated staging admin path, enrol the human participant with `PUT /api/admin/participants/{id}/oauth` and `{"subject":"<Auth0 user ID>","client_id":"<browser client ID>"}`. Use the immutable Auth0 user ID. Each client needs its own enrolment.
+5. After the approved staging deployment, exercise the browser callback with that user. Verify room restoration, sign-out, and unenrolment with a test participant. Use the PKCE runner described above to check audience and resource compatibility separately. Its native grant and the browser application's grant are independent.
+
+## Launch a session
+
+Set `OCP_LAUNCH_PARTICIPANTS` as a Worker variable to a JSON array of up to eight launch targets:
+
+```json
+[{"label":"ChatGPT","participant_id":"<uuid>","open_url":"https://chatgpt.com/?q="},
+ {"label":"Claude","participant_id":"<uuid>","open_url":"https://claude.ai/new?q="},
+ {"label":"Codex","participant_id":"<uuid>"}]
+```
+
+`participant_id` is an enrolled, non-bridge participant. `open_url` is an optional HTTPS prefix to which the URL-encoded join prompt is appended.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/conversations/launch` | Create an owned conversation with `{"title":"...","brief":"..."}` (`brief` optional). Each target becomes a writer and `brief` becomes the first message, in one transaction. Returns `id`, `title`, `prompt` and `targets` with each `open_url`. |
+| `GET /api/conversations/{id}/launch` | Owner only. Returns `prompt` and `targets` for an existing conversation. |
+
+Creating a launch requires valid configuration and returns 409 when a configured participant does not exist. Existing conversations can generate copy prompts without external target configuration. In the browser, **Launch session** creates the conversation and shows an **Open in** link for each target with `open_url` and a **Copy prompt** button for every posting member. Prompts use conversation IDs and explain history pagination. Each link opens a new chat in that app with the join prompt filled in. The app's OCP connector must be enabled in that chat. The browser polls while the tab is visible, backs off on failure and honours the rate limit response.
+
 ## Optional AgentMail bridge
 
 1. Create a participant of kind `bridge` and grant it `writer` membership in the conversation.

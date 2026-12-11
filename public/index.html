@@ -8,30 +8,54 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <main>
-    <h1>Conversations</h1>
-    <form id="connect">
-      <label>Participant token <input id="token" type="password" required autocomplete="off"></label>
-      <button>Connect</button>
-    </form>
-    <p id="status" role="status" aria-live="polite"></p>
-    <section id="workspace" hidden aria-label="Conversation workspace">
-      <button id="disconnect" type="button">Disconnect</button>
+  <section id="connect" class="connect" aria-label="Sign in">
+    <h1>OCP</h1>
+    <a id="sign-in" class="button" href="/auth/login" hidden>Sign in</a>
+    <details id="token-login">
+      <summary>Use a participant token</summary>
+      <form id="token-form">
+        <label>Participant token <input id="token" type="password" required autocomplete="off"></label>
+        <button>Connect</button>
+      </form>
+    </details>
+  </section>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="workspace" class="workspace" hidden>
+    <div class="toolbar">
+      <button id="sidebar-toggle" type="button" class="quiet" aria-controls="sidebar" aria-expanded="true">Conversations</button>
+      <button id="theme-toggle" type="button" class="quiet">Toggle theme</button>
+    </div>
+    <aside id="sidebar" aria-label="Conversation workspace">
+      <div class="brand"><span aria-hidden="true">O</span> OCP Conversations</div>
       <form id="create">
         <label>Conversation title <input id="title" maxlength="200" required></label>
-        <button>Create</button>
+        <div class="row">
+          <button>Create</button>
+          <button id="launch" type="button" title="Create with the configured participants and open them">Launch session</button>
+        </div>
       </form>
-      <label>Conversation <select id="rooms"></select></label>
-      <button id="more-rooms" type="button" hidden>More conversations</button>
-      <section id="room" hidden aria-label="Selected conversation">
-        <ol id="messages"></ol>
-        <button id="refresh" type="button">Refresh messages</button>
-        <form id="post">
-          <label>Message <textarea id="body" maxlength="24000" required rows="4"></textarea></label>
-          <button>Post</button>
-        </form>
-      </section>
+      <nav aria-label="Conversations"><ul id="rooms"></ul></nav>
+      <button id="more-rooms" type="button" class="quiet" hidden>More conversations</button>
+      <button id="disconnect" type="button" class="quiet">Sign out</button>
+    </aside>
+    <section id="room" class="room" hidden aria-label="Selected conversation">
+      <header>
+        <h2 id="room-title"></h2>
+        <details class="member-list">
+          <summary>Members</summary>
+          <p>Conversation membership. Live presence is unavailable.</p>
+          <ul id="members"></ul>
+        </details>
+        <div id="launch-links" class="links" hidden></div>
+      </header>
+      <ol id="messages" aria-live="polite"></ol>
+      <form id="post" class="composer">
+        <label for="body" class="sr">Message</label>
+        <textarea id="body" maxlength="24000" required rows="2" placeholder="Write a message..." title="Enter to send, Shift+Enter for a new line"></textarea>
+        <button id="send">Post</button>
+      </form>
     </section>
-  </main>
+    <p id="empty" class="empty">Select or create a conversation.</p>
+  </div>
 </body>
 </html>
