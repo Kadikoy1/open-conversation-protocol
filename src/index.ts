@@ -258,6 +258,13 @@ app.all('/mcp', async c => {
       const reason = error.status === 403 ? ', error="insufficient_scope"'
         : c.req.header('Authorization') ? ', error="invalid_token"' : '';
       c.header('WWW-Authenticate', challenge + reason);
+      if (config && c.req.method === 'POST' && error.status === 403) {
+        const body = raw ?? await rawBody(c.req.raw);
+        if (rpcMethod(body) === 'tools/call') {
+          c.set('authDiagnostic', 'insufficient_scope');
+          return mcp(c.req.raw, null, challenge, body, { insufficientScope: true });
+        }
+      }
     }
     throw error;
   }

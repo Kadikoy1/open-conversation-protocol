@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { Miniflare } from 'miniflare';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+
+test('ChatGPT pilot completes PKCE, preserves participant attribution and enforces room and grant isolation', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'ocp-pilot-'));
+  let mf;
+  try {
+    execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy',
+      '--config', 'wrangler.chatgpt-pilot.jsonc', '--dry-run', '--outdir', out], { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    const origin = 'https://chatgpt-pilot.staging.openconversationprotocol.org';
+    const accessIssuer = 'https://test-team.cloudflareaccess.com';
+    const aud = 'pilot-access-audience';
+    const subject = 'test-operator';
+    const enrolment = 'pilot-fixture';
+    const client = 'https://chatgpt.com/oauth/client.json';
+    const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
+    const participant = '6afcd079-cf19-4c07-a378-32b806ebb4ff';
+    const room = '76ca5160-948c-4d36-8662-ce4639eed58a';
+    const other = '00000000-0000-4000-8000-000000000001';
+    const resource = origin + '/mcp';
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const sign = audience => new SignJWT({ type: 'app', email: 'operator@example.com' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setIssuer(accessIssuer).setAudience(audience)
+      .setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    const jwk = { ...await exportJWK(publicKey), kid: 'fixture', alg: 'RS256' };
+    mf = new Miniflare({
+      modules: [{ type: 'ESModule', path: 'chatgpt-pilot.js', contents: await readFile(join(out, 'chatgpt-pilot.js'), 'utf8') }],
+      compatibilityDate: '2026-08-06', compatibilityFlags: ['global_fetch_strictly_public'],
+      kvNamespaces: ['OAUTH_KV'], d1Databases: ['DB'],
+      ratelimits: { REQUEST_LIMIT: { namespace_id: '1201', simple: { limit: 120, period: 60 } },
+        PARTICIPANT_LIMIT: { namespace_id: '1202', simple: { limit: 60, period: 60 } } },
+      bindings: { PILOT_ACCESS_ISSUER: accessIssuer, PILOT_ACCESS_AUDIENCE: aud, PILOT_ENROLMENT_ID: enrolment },
+      outboundService(request) {
+        if (request.url === client) return Response.json({ client_id: client, client_name: 'ChatGPT',
+          redirect_uris: [callback], token_endpoint_auth_method: 'none', grant_types: ['authorization_code'] });
+        if (request.url === accessIssuer + '/cdn-cgi/access/certs') return Response.json({ keys: [jwk] });
+        return new Response(null, { status: 404 });
+      },
+    });
+    const db = await mf.getD1Database('DB');
+    for (const name of ['0001_init.sql', '0002_identity_and_mail.sql', '0003_auth_and_sender.sql']) {
+      const sql = (await readFile(new URL('../migrations/' + name, import.meta.url), 'utf8'))
+        .replace(/^--[^\n]*/gm, '').split(';').map(x => x.trim()).filter(Boolean);
+      await db.batch(sql.map(statement => db.prepare(statement)));
+    }
+    await db.batch([
+      db.prepare("INSERT INTO participants(id, display_name, kind) VALUES (?, 'ChatGPT', 'app')").bind(participant),
+      db.prepare("INSERT INTO conversations(id, title) VALUES (?, 'Founders Room'), (?, 'Other room')").bind(room, other),
+      db.prepare("INSERT INTO memberships(conversation_id, participant_id, role) VALUES (?, ?, 'writer'), (?, ?, 'writer')")
+        .bind(room, participant, other, participant),
+      db.prepare('INSERT INTO oauth_enrollments(issuer,client_id,subject,participant_id) VALUES (?, ?, ?, ?)')
+        .bind(origin, client, enrolment + ':' + subject, participant),
+    ]);
+    const req = (path, init) => mf.dispatchFetch(origin + path, init);
+    const meta = await (await req('/.well-known/oauth-protected-resource/mcp')).json();
+    assert.equal(meta.resource, resource);
+    assert.deepEqual(meta.scopes_supported, ['ocp:access']);
+    const server = await (await req('/.well-known/oauth-authorization-server')).json();
+    assert.equal(server.client_id_metadata_document_supported, true);
+    assert.equal(server.registration_endpoint, undefined);
+    const verifier = 'a'.repeat(43);
+    const params = new URLSearchParams({ client_id: client, redirect_uri: callback, resource,
+      response_type: 'code', scope: 'ocp:access', state: 'fixture',
+      code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url') });
+    const url = '/authorize?' + params;
+    assert.equal((await req(url)).status, 403);
+    assert.equal((await req(url, { headers: { 'Cf-Access-Jwt-Assertion': await sign('wrong-audience') } })).status, 403);
+    const assertion = await sign(aud);
+    const headers = { 'Cf-Access-Jwt-Assertion': assertion };
+    const wrongClient = new URLSearchParams(params);
+    wrongClient.set('client_id', 'https://other.example/client.json');
+    assert.equal((await req('/authorize?' + wrongClient, { headers })).status, 400);
+    const consent = await req(url, { headers });
+    assert.equal(consent.status, 200);
+    const cookie = consent.headers.get('set-cookie').split(';')[0];
+    const handle = (await consent.text()).match(/name="handle" value="([^"]+)"/)[1];
+    const approval = await req('/authorize', { method: 'POST', headers: { ...headers, Cookie: cookie, Origin: origin },
+      body: new URLSearchParams({ handle, decision: 'approve' }), redirect: 'manual' });
+    assert.equal(approval.status, 302);
+    const redirect = new URL(approval.headers.get('location'));
+    assert.equal(redirect.origin + redirect.pathname, callback);
+    assert.equal(redirect.searchParams.get('iss'), origin);
+    const exchange = codeVerifier => req('/oauth/token', { method: 'POST', body: new URLSearchParams({
+      client_id: client, redirect_uri: callback, resource, grant_type: 'authorization_code',
+      code: redirect.searchParams.get('code'), code_verifier: codeVerifier }) });
+    assert.equal((await exchange('b'.repeat(43))).status, 400);
+    const tokenResponse = await exchange(verifier);
+    assert.equal(tokenResponse.status, 200);
+    const token = await tokenResponse.json();
+    const tool = async (name, args, access = token.access_token) => req('/mcp', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + access, 'MCP-Protocol-Version': '2026-07-28', 'MCP-Method': 'tools/call', 'MCP-Name': name },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {} } } }) });
+    const good = await tool('post_message', { conversation_id: room, body: 'Pilot test' });
+    assert.equal(good.status, 200);
+    assert.equal((await good.json()).result.isError, undefined);
+    const read = await tool('read_messages', { conversation_id: room, after: 0 });
+    assert.equal(JSON.parse((await read.json()).result.content[0].text).messages[0].participant_id, participant);
+    const denied = await tool('post_message', { conversation_id: other, body: 'Must fail' });
+    assert.equal((await denied.json()).result.isError, true);
+    await db.prepare('DELETE FROM oauth_enrollments WHERE issuer=? AND client_id=? AND subject=?')
+      .bind(origin, client, enrolment + ':' + subject).run();
+    assert.equal((await tool('read_messages', { conversation_id: room, after: 0 })).status, 403);
+    const refresh = await req('/oauth/token', { method: 'POST', body: new URLSearchParams({
+      client_id: client, grant_type: 'refresh_token', resource, refresh_token: token.refresh_token }) });
+    assert.equal(refresh.status, 400);
+  } finally {
+    await mf?.dispose();
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test('existing MCP returns a scope-upgrade challenge and does not run an under-scoped tool', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'ocp-scope-'));
+  let mf;
+  try {
+    execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy',
+      '--dry-run', '--outdir', out], { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    const origin = 'https://legacy-ocp.example';
+    const issuer = 'https://issuer.example/';
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const jwk = { ...await exportJWK(publicKey), alg: 'RS256', kid: 'fixture' };
+    mf = new Miniflare({
+      modules: [{ type: 'ESModule', path: 'index.js', contents: await readFile(join(out, 'index.js'), 'utf8') }],
+      compatibilityDate: '2026-08-06', d1Databases: ['DB'],
+      ratelimits: { REQUEST_LIMIT: { namespace_id: '1201', simple: { limit: 120, period: 60 } } },
+      bindings: { OCP_PUBLIC_ORIGIN: origin, OAUTH_ISSUER: issuer, OAUTH_JWKS_URL: issuer + 'jwks' },
+      outboundService: request => request.url === issuer + 'jwks'
+        ? Response.json({ keys: [jwk] }) : new Response(null, { status: 404 }),
+    });
+    const token = await new SignJWT({ client_id: 'connector', scope: 'openid profile' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'fixture', typ: 'at+jwt' }).setIssuer(issuer)
+      .setAudience(origin + '/mcp').setSubject('operator').setIssuedAt().setExpirationTime('5m').setJti('fixture')
+      .sign(privateKey);
+    const version = '2026-07-28';
+    const call = (method, params) => mf.dispatchFetch(origin + '/mcp', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': version, 'MCP-Method': method,
+        ...(params.name ? { 'MCP-Name': params.name } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: {
+        'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } } }) });
+    const response = await call('tools/call', { name: 'list_conversations', arguments: {} });
+    assert.equal(response.status, 200);
+    const { result } = await response.json();
+    assert.equal(result.isError, true);
+    const challenge = result._meta['mcp/www_authenticate'][0];
+    assert.match(challenge, /error="insufficient_scope"/);
+    assert.match(challenge, /scope="ocp:access"/);
+    assert.ok(challenge.includes(origin + '/.well-known/oauth-protected-resource/mcp'));
+    assert.match(challenge, /error_description=/);
+    assert.equal((await call('tools/list', {})).status, 403);
+  } finally {
+    await mf?.dispose();
+    await rm(out, { recursive: true, force: true });
+  }
+});
