@@ -10,7 +10,7 @@
   "kv_namespaces": [
     {
       "binding": "OAUTH_KV",
-      "id": "00000000000000000000000000000000"
+      "id": "d4187ed51a414530b5267458d93b505d"
     }
   ],
   "ratelimits": [
@@ -38,5 +38,16 @@
       "database_id": "ee8696bf-7a1f-408e-8db6-73449a87bdff",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  "routes": [
+    {
+      "pattern": "chatgpt-pilot.staging.openconversationprotocol.org",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "PILOT_ACCESS_ISSUER": "https://restless-king-83e1.cloudflareaccess.com",
+    "PILOT_ACCESS_AUDIENCE": "d3339825effd735462427e67d9b825671c9cad3cfc0401c5a4e9f99187a02b94",
+    "PILOT_ENROLMENT_ID": "2ed73402-06f9-44c9-9c49-7f65e74f75aa"
+  }
 }

@@ -1,4 +1,4 @@
-import OAuthProvider, { AuthorizationError, OAuthError, type AuthRequest,
+import OAuthProvider, { AuthorizationError, authorizationErrorRedirect, OAuthError, type AuthRequest,
   type OAuthHelpers, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { accessScope } from './oauth-token';
@@ -86,10 +86,26 @@ function createPilot() {
         try {
           if (request.method === 'GET') {
             // Check the fixed client and callback before any lookup of a client-hosted document.
-            if (url.searchParams.get('client_id') !== clientId || url.searchParams.get('redirect_uri') !== redirectUri ||
-                url.searchParams.get('resource') !== resource) return new Response('Client or resource denied', { status: 400 });
-            const parsed = await oauth.parseAuthRequest(request);
-            if (!approved(parsed)) return new Response('Request must use S256 PKCE and request ocp:access', { status: 400 });
+            if (url.searchParams.get('client_id') !== clientId || url.searchParams.get('redirect_uri') !== redirectUri) {
+              return new Response('Client or redirect denied', { status: 400 });
+            }
+            let parsed: AuthRequest;
+            try {
+              parsed = await oauth.parseAuthRequest(request);
+            } catch (error) {
+              if (error instanceof AuthorizationError && error.redirectTo) {
+                return new Response(null, { status: 302, headers: { Location: error.redirectTo, 'Cache-Control': 'no-store' } });
+              }
+              throw error;
+            }
+            if (url.searchParams.get('resource') !== resource || !approved(parsed)) {
+              const error = url.searchParams.get('resource') !== resource ? 'invalid_target'
+                : parsed.scope.length !== 1 || parsed.scope[0] !== accessScope ? 'invalid_scope' : 'invalid_request';
+              return new Response(null, { status: 302, headers: {
+                Location: authorizationErrorRedirect(parsed, error, 'Use the pilot resource, ocp:access, state and S256 PKCE'),
+                'Cache-Control': 'no-store',
+              } });
+            }
             const consent = await oauth.beginConsent(parsed);
             consent.headers.set('Content-Type', 'text/html; charset=utf-8');
             const handle = consent.handle.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');

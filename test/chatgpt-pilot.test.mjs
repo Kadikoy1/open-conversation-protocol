@@ -64,6 +64,9 @@ test('ChatGPT pilot completes PKCE, preserves participant attribution and enforc
     assert.deepEqual(meta.scopes_supported, ['ocp:access']);
     const server = await (await req('/.well-known/oauth-authorization-server')).json();
     assert.equal(server.client_id_metadata_document_supported, true);
+    assert.equal(server.authorization_response_iss_parameter_supported, true);
+    assert.equal(server.issuer, origin);
+    assert.deepEqual(meta.authorization_servers, [server.issuer]);
     assert.equal(server.registration_endpoint, undefined);
     const verifier = 'a'.repeat(43);
     const params = new URLSearchParams({ client_id: client, redirect_uri: callback, resource,
@@ -77,6 +80,22 @@ test('ChatGPT pilot completes PKCE, preserves participant attribution and enforc
     const wrongClient = new URLSearchParams(params);
     wrongClient.set('client_id', 'https://other.example/client.json');
     assert.equal((await req('/authorize?' + wrongClient, { headers })).status, 400);
+    const checkError = (response, error) => {
+      assert.equal(response.status, 302);
+      const destination = new URL(response.headers.get('location'));
+      assert.equal(destination.origin + destination.pathname, callback);
+      assert.equal(destination.searchParams.get('iss'), origin);
+      assert.equal(destination.searchParams.get('state'), 'fixture');
+      assert.equal(destination.searchParams.get('error'), error);
+    };
+    const wrongScope = new URLSearchParams(params);
+    wrongScope.set('scope', 'openid');
+    checkError(await req('/authorize?' + wrongScope, { headers, redirect: 'manual' }), 'invalid_scope');
+    const denyPage = await req(url, { headers });
+    const denyCookie = denyPage.headers.get('set-cookie').split(';')[0];
+    const denyHandle = (await denyPage.text()).match(/name="handle" value="([^"]+)"/)[1];
+    checkError(await req('/authorize', { method: 'POST', headers: { ...headers, Cookie: denyCookie, Origin: origin },
+      body: new URLSearchParams({ handle: denyHandle, decision: 'deny' }), redirect: 'manual' }), 'access_denied');
     const consent = await req(url, { headers });
     assert.equal(consent.status, 200);
     const cookie = consent.headers.get('set-cookie').split(';')[0];
