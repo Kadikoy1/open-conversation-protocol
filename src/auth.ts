@@ -3,6 +3,8 @@ import { HttpError } from './http.ts';
 import { tokenFailureCategory, verifyAccessToken, verifyStagingChatGPTAccessToken } from './oauth-token.ts';
 
 export type Env = Pick<Cloudflare.Env, 'DB' | 'REQUEST_LIMIT' | 'PARTICIPANT_LIMIT'> & {
+  BROWSER_ACCESS_ISSUER?: string;
+  BROWSER_ACCESS_AUDIENCE?: string;
   OCP_ADMIN_TOKEN?: string;
   OCP_PUBLIC_ORIGIN?: string;
   OCP_MCP_DIAGNOSTICS?: string;

@@ -373,6 +373,13 @@ test('launch creates a session with configured writers and join links', async ({
   const chatgpt = await seeded(request, launchIds.chatgpt);
   expect((await chatgpt.call(path + '/messages', 'POST', { body: 'ChatGPT here' })).status()).toBe(201);
   expect((await chatgpt.call(path + '/launch')).status()).toBe(403);
+  const before = await (await owner.call(path + '/members')).json();
+  const writer = before.find(m => m.id === launchIds.chatgpt);
+  expect(writer.last_post).toBeGreaterThan(history.messages[0].seq);
+  expect(writer.last_read).toBeNull();
+  await chatgpt.call(path + '/cursor', 'POST', { last_seq: history.messages[0].seq });
+  const after = await (await owner.call(path + '/members')).json();
+  expect(after.find(m => m.id === launchIds.chatgpt).last_read).toBe(history.messages[0].seq);
   const again = await (await owner.call(path + '/launch')).json();
   expect(again.prompt).toBe(launched.prompt);
   expect((await owner.call(path + '/members/' + launchIds.chatgpt, 'PUT', { role: 'reader' })).status()).toBe(204);
@@ -579,4 +586,21 @@ test('sustained requests from a participant receive 429 with retry information',
     expect(response.status()).toBe(200);
   }
   expect(limited?.headers()['retry-after']).toBe('60');
+});
+
+test('Access browser entry uses its own routes and signs out without a bearer', async ({ page }) => {
+  await page.route('**/api/sign-in-options', route => route.fulfill({ json: { access: true } }));
+  await page.route('**/api/browser/login', route => route.fulfill({ status: 303, headers: { location: '/?access=1' } }));
+  await page.route('**/api/browser/conversations', route => {
+    const headers = route.request().headers();
+    expect(headers.authorization).toBeUndefined();
+    expect(headers['x-ocp-browser']).toBe('1');
+    return route.fulfill({ json: { conversations: [], next: null } });
+  });
+  await page.route('**/cdn-cgi/access/logout', route => route.fulfill({ body: 'Signed out' }));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Sign in with Cloudflare Access' }).click();
+  await expect(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(page).toHaveURL(/\/cdn-cgi\/access\/logout$/);
 });

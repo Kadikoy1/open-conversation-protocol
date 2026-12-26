@@ -1,3 +1,4 @@
+import { identifyOperator } from './access-identity';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { authenticate, Env, issue, oauth, requireAdmin } from './auth';
@@ -162,57 +163,92 @@ app.use('/api/conversations/*', async (c, next) => {
   c.set('participant', participant);
   await next();
 });
-app.get('/api/conversations', async c => {
+const browserOrigin = 'https://staging.openconversationprotocol.org';
+const browserParticipant = 'de4f6346-2809-4128-9965-0af411bf955e';
+
+app.get('/api/sign-in-options', c => c.json({
+  access: !!(c.env.BROWSER_ACCESS_ISSUER && c.env.BROWSER_ACCESS_AUDIENCE &&
+    c.env.OCP_PUBLIC_ORIGIN === browserOrigin && new URL(c.req.url).origin === browserOrigin),
+}));
+
+// Access protects only this prefix. Its cookie never authenticates the bearer API.
+app.use('/api/browser/*', async (c, next) => {
+  const env = c.env;
+  if (env.OCP_PUBLIC_ORIGIN !== browserOrigin || new URL(c.req.url).origin !== browserOrigin ||
+      !env.BROWSER_ACCESS_ISSUER || !env.BROWSER_ACCESS_AUDIENCE) return c.notFound();
+  if (c.req.header('Authorization') || (c.req.path !== '/api/browser/login' &&
+      (c.req.header('X-OCP-Browser') !== '1' ||
+       (c.req.method !== 'GET' && c.req.header('Origin') !== browserOrigin)))) {
+    throw new HttpError(403, 'Invalid browser request');
+  }
+  const subject = await identifyOperator(c.req.raw, {
+    PILOT_ACCESS_ISSUER: env.BROWSER_ACCESS_ISSUER, PILOT_ACCESS_AUDIENCE: env.BROWSER_ACCESS_AUDIENCE,
+  });
+  if (!subject) throw new HttpError(401, 'Sign in again');
+  const enrolled = await env.DB.prepare(`
+    SELECT 1 FROM oauth_enrollments e JOIN participants p ON p.id=e.participant_id
+    WHERE e.issuer=? AND e.client_id=? AND e.subject=? AND p.id=? AND p.kind='human'
+  `).bind(env.BROWSER_ACCESS_ISSUER, browserOrigin + '/api/browser', subject, browserParticipant).first();
+  if (!enrolled) throw new HttpError(403, 'Browser enrolment required');
+  const limited = await throttle(c, env.PARTICIPANT_LIMIT, browserParticipant);
+  if (limited) return limited;
+  c.set('participant', browserParticipant);
+  await next();
+});
+app.get('/api/browser/login', c => c.redirect('/?access=1', 303));
+
+const conversations = new Hono<AppEnv>();
+conversations.get('/conversations', async c => {
   const after = id.optional().parse(c.req.query('after'));
   return c.json(await new Store(c.env.DB, c.get('participant')).list(after));
 });
-app.post('/api/conversations', async c => {
+conversations.post('/conversations', async c => {
   const data = await json(c.req.raw, z.object({ title }).strict());
   return c.json(await new Store(c.env.DB, c.get('participant')).create(data.title), 201);
 });
-app.post('/api/conversations/launch', async c => {
+conversations.post('/conversations/launch', async c => {
   const data = await json(c.req.raw, z.object({ title, brief: body.optional() }).strict());
   const targets = launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS);
   const store = new Store(c.env.DB, c.get('participant'));
   const conversation = await store.launch(data.title, targets.map(target => target.participant_id), data.brief);
   return c.json({ ...conversation, ...launchLinks(targets, conversation, await store.members(conversation.id)) }, 201);
 });
-app.get('/api/conversations/:id', async c => {
+conversations.get('/conversations/:id', async c => {
   return c.json(await new Store(c.env.DB, c.get('participant')).conversation(id.parse(c.req.param('id'))));
 });
-app.get('/api/conversations/:id/members', async c => {
+conversations.get('/conversations/:id/members', async c => {
   return c.json(await new Store(c.env.DB, c.get('participant')).members(id.parse(c.req.param('id'))));
 });
-app.get('/api/conversations/:id/launch', async c => {
+conversations.get('/conversations/:id/launch', async c => {
   const store = new Store(c.env.DB, c.get('participant'));
   const conversation = await store.conversation(id.parse(c.req.param('id')));
   if (conversation.role !== 'owner') throw new HttpError(403, 'Owner access required');
   const targets = c.env.OCP_LAUNCH_PARTICIPANTS ? launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS) : [];
   return c.json(launchLinks(targets, conversation, await store.members(conversation.id)));
 });
-app.get('/api/conversations/:id/messages', async c => {
+conversations.get('/conversations/:id/messages', async c => {
   const after = z.string().regex(/^\d+$/).transform(Number).pipe(seq).parse(c.req.query('after') ?? '0');
   return c.json(await new Store(c.env.DB, c.get('participant')).history(id.parse(c.req.param('id')), after));
 });
-app.post('/api/conversations/:id/messages', async c => {
+conversations.post('/conversations/:id/messages', async c => {
   const data = await json(c.req.raw, z.object({ body }).strict());
   return c.json(await new Store(c.env.DB, c.get('participant')).post(id.parse(c.req.param('id')), data.body), 201);
 });
-app.put('/api/conversations/:id/members/:participant', async c => {
+conversations.put('/conversations/:id/members/:participant', async c => {
   const data = await json(c.req.raw, z.object({ role }).strict());
   await new Store(c.env.DB, c.get('participant')).membership(id.parse(c.req.param('id')), id.parse(c.req.param('participant')), data.role);
   return c.body(null, 204);
 });
-app.delete('/api/conversations/:id/members/:participant', async c => {
+conversations.delete('/conversations/:id/members/:participant', async c => {
   await new Store(c.env.DB, c.get('participant')).membership(id.parse(c.req.param('id')), id.parse(c.req.param('participant')), null);
   return c.body(null, 204);
 });
-app.post('/api/conversations/:id/cursor', async c => {
+conversations.post('/conversations/:id/cursor', async c => {
   const data = await json(c.req.raw, z.object({ last_seq: seq }).strict());
   await new Store(c.env.DB, c.get('participant')).acknowledge(id.parse(c.req.param('id')), data.last_seq);
   return c.body(null, 204);
 });
-app.post('/api/conversations/:id/agentmail', async c => {
+conversations.post('/conversations/:id/agentmail', async c => {
   const data = await json(c.req.raw, z.object({ inbox_id: external, thread_id: external, participant_id: id }).strict());
   const conversation = id.parse(c.req.param('id'));
   const result = await c.env.DB.prepare(`
@@ -226,6 +262,9 @@ app.post('/api/conversations/:id/agentmail', async c => {
   if (!result.meta.changes) throw new HttpError(409, 'Link unavailable');
   return c.body(null, 204);
 });
+
+app.route('/api', conversations);
+app.route('/api/browser', conversations);
 
 function resourceMetadata(c: Context<AppEnv>) {
   const config = oauth(c.env);

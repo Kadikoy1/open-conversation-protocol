@@ -10,6 +10,7 @@
 <body>
   <section id="connect" class="connect" aria-label="Connect">
     <h1>OCP</h1>
+    <a id="access" href="/api/browser/login" hidden>Sign in with Cloudflare Access</a>
     <form id="token-form">
       <label>Participant token <input id="token" type="password" required autocomplete="off"></label>
       <button>Connect</button>
@@ -39,7 +40,7 @@
         <h2 id="room-title"></h2>
         <details class="member-list">
           <summary>Members</summary>
-          <p>Conversation membership. Live presence is unavailable.</p>
+          <p>Last read shows the latest acknowledged message. Opening an app does not send a prompt.</p>
           <ul id="members"></ul>
         </details>
         <div id="launch-links" class="links" hidden></div>

@@ -1,6 +1,7 @@
 const el = id => document.getElementById(id);
 const POLL_MS = 2500;
 let token = '';
+let browser = false;
 let nextRoom = null;
 let room = null;
 let selection = null;
@@ -23,13 +24,18 @@ let timer = null;
 
 async function api(path, method = 'GET', data) {
   const epoch = generation;
-  const response = await fetch('/api/conversations' + path, {
+  const response = await fetch((browser ? '/api/browser' : '/api') + '/conversations' + path, {
     method,
-    headers: token ? { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' },
-    credentials: 'omit',
+    headers: browser ? { 'X-OCP-Browser': '1', 'Content-Type': 'application/json' } : token ? { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' },
+    credentials: browser ? 'same-origin' : 'omit',
+    redirect: 'manual',
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  const result = await response.json();
+  if (browser && epoch === generation && (response.type === 'opaqueredirect' || response.status === 401 || (response.status === 403 && !path))) {
+    disconnect('Sign in with Cloudflare Access again.');
+    throw new Error('Browser session unavailable.');
+  }
+  const result = response.status === 204 ? null : await response.json();
   if (!response.ok) {
     if (epoch === generation && response.status === 401 && token) disconnect('Your participant token is invalid or expired. Connect again.');
     if (epoch === generation && response.status === 429) {
@@ -159,6 +165,12 @@ function read(current = selection, initial = false) {
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     page.messages.forEach(message => list.append(render(message)));
     current.after = page.next;
+    if (current.after && !page.more && document.visibilityState === 'visible' && atBottom &&
+        current.ack !== current.after) {
+      await api('/' + current.room.id + '/cursor', 'POST', { last_seq: current.after });
+      current.ack = current.after;
+    }
+    if (!initial && (page.messages.length || Date.now() - (current.updated || 0) > 30000)) await refreshMembers(current);
     if (page.messages.length && atBottom) list.scrollTop = list.scrollHeight;
     delay = page.more ? 500 : POLL_MS;
   }).catch(error => {
@@ -175,7 +187,7 @@ function read(current = selection, initial = false) {
 
 function poll() {
   clearTimeout(timer);
-  if (!selection || !token) return;
+  if (!selection || (!token && !browser)) return;
   timer = setTimeout(async () => {
     if (!pending && document.visibilityState === 'visible') await read();
     poll();
@@ -210,6 +222,19 @@ function showLaunchLinks(links) {
   }
 }
 
+async function refreshMembers(current) {
+  const list = await api('/' + current.room.id + '/members');
+  if (selection !== current) return;
+  el('members').replaceChildren(...list.map(member => {
+    const label = document.createElement('li');
+    const seq = n => n ? '#' + n : 'unknown';
+    label.textContent = member.display_name + ' (' + member.role + ') · last read ' +
+      seq(member.last_read) + ' · last post ' + seq(member.last_post);
+    return label;
+  }));
+  current.updated = Date.now();
+}
+
 async function selectRoom(conversation) {
   const current = conversation ? { room: conversation, after: 0 } : null;
   selection = current;
@@ -232,14 +257,7 @@ async function selectRoom(conversation) {
   el('post').hidden = conversation.role === 'reader';
   if (matchMedia('(max-width: 720px)').matches) setSidebar(false);
   const path = '/' + conversation.id;
-  const members = api(path + '/members').then(list => {
-    if (selection !== current) return;
-    for (const member of list) {
-      const label = document.createElement('li');
-      label.textContent = member.display_name + ' (' + member.role + ')';
-      el('members').append(label);
-    }
-  }).catch(() => {});
+  const members = refreshMembers(current);
   const links = conversation.role === 'owner' ? api(path + '/launch').then(result => {
     if (selection === current) showLaunchLinks(result);
   }).catch(() => {}) : null;
@@ -270,6 +288,7 @@ async function enter() {
 
 function disconnect(message = '') {
   generation++;
+  browser = false;
   token = '';
   nextRoom = null;
   retryAt = 0;
@@ -290,7 +309,31 @@ bind('token-form', 'submit', async () => {
   el('token').value = '';
   await enter();
 });
-bind('disconnect', 'click', () => disconnect());
+bind('disconnect', 'click', () => {
+  const logout = browser;
+  disconnect();
+  if (logout) location.assign('/cdn-cgi/access/logout');
+});
+
+async function signInOptions() {
+  const options = await fetch('/api/sign-in-options', { credentials: 'omit' }).then(r => r.json());
+  if (!options.access) return;
+  el('access').hidden = false;
+  if (location.search !== '?access=1' || token || generation) return;
+  history.replaceState(null, '', '/');
+  el('token-form').hidden = true;
+  browser = true;
+  try {
+    await loadRooms();
+    if (browser) await enter();
+  } catch (error) {
+    disconnect();
+    showError(error);
+  } finally {
+    el('token-form').hidden = false;
+  }
+}
+signInOptions().catch(() => {});
 
 bind('create', 'submit', async () => {
   const conversation = { ...await api('', 'POST', { title: el('title').value }), role: 'owner' };

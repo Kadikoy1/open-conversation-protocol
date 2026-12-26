@@ -45,12 +45,16 @@ export class Store {
 
   async members(conversation: string) {
     const { results } = await this.db.prepare(`
-      SELECT p.id, p.display_name, p.kind, m.role FROM memberships caller
+      SELECT p.id, p.display_name, p.kind, m.role, c.last_seq AS last_read,
+        (SELECT MAX(seq) FROM messages WHERE conversation_id=m.conversation_id
+          AND participant_id=m.participant_id) AS last_post
+      FROM memberships caller
       JOIN memberships m ON m.conversation_id=caller.conversation_id
       JOIN participants p ON p.id=m.participant_id
+      LEFT JOIN cursors c ON c.conversation_id=m.conversation_id AND c.participant_id=m.participant_id
       WHERE caller.conversation_id=? AND caller.participant_id=?
       ORDER BY p.display_name, p.id
-    `).bind(conversation, this.participant).all<{ id: string; display_name: string; kind: Kind; role: Role }>();
+    `).bind(conversation, this.participant).all<{ id: string; display_name: string; kind: Kind; role: Role; last_read: number | null; last_post: number | null }>();
     if (!results.length) throw new HttpError(404, 'Conversation unavailable');
     return results;
   }
