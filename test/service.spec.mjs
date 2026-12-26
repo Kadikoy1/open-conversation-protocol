@@ -412,6 +412,7 @@ test('browser launches a session and shows new messages without refreshing', asy
   expect((await codex.call(conversations + '/' + live.id + '/messages', 'POST', { body: 'Codex reporting in' })).status()).toBe(201);
   await expect(page.getByText('Codex reporting in')).toBeVisible({ timeout: 8000 });
   await expect(page.getByText('Hello from BC')).toHaveCount(1);
+  await expect(page.locator('#members')).toContainText(/Codex .*\u00b7 last read in browser unknown \u00b7 last post #\d+/);
 });
 
 test('participant credentials work only as bearer tokens and browser OAuth endpoints are absent', async ({ request }) => {

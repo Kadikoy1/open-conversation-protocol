@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { Store } from '../src/store.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
@@ -8,9 +9,14 @@ import { execFileSync } from 'node:child_process';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
+const scenarios = ['membership and revocation', 'seven-day idle expiry', '30-day hard limit'];
 for (const pilot of ['chatgpt', 'claude']) {
+  for (const scenario of scenarios) connectorTest(pilot, scenario);
+}
+
+function connectorTest(pilot, scenario) {
 const claude = pilot === 'claude';
-test(pilot + ' pilot completes PKCE, preserves participant attribution and enforces room and grant isolation', async () => {
+test(pilot + ' pilot with PKCE and ' + scenario, async () => {
   const out = await mkdtemp(join(tmpdir(), 'ocp-pilot-'));
   let mf;
   try {
@@ -25,7 +31,7 @@ test(pilot + ' pilot completes PKCE, preserves participant attribution and enfor
     const callback = claude ? 'https://claude.ai/api/mcp/auth_callback' : 'https://chatgpt.com/connector_platform_oauth_redirect';
     const participant = claude ? 'a6d801ce-8c94-4a30-97a7-e30e017de6e5' : '6afcd079-cf19-4c07-a378-32b806ebb4ff';
     const room = '76ca5160-948c-4d36-8662-ce4639eed58a';
-    const other = '00000000-0000-4000-8000-000000000001';
+    const owner = '00000000-0000-4000-8000-000000000001';
     const resource = origin + '/mcp';
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     const sign = audience => new SignJWT({ type: 'app', email: 'operator@example.com' })
@@ -33,7 +39,16 @@ test(pilot + ' pilot completes PKCE, preserves participant attribution and enfor
       .setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(privateKey);
     const jwk = { ...await exportJWK(publicKey), kid: 'fixture', alg: 'RS256' };
     mf = new Miniflare(convertV4MiniflareOptions({
-      modules: [{ type: 'ESModule', path: pilot + '-pilot.js', contents: await readFile(join(out, pilot + '-pilot.js'), 'utf8') }],
+      // Use a test-only Worker entry point. No clock override ships in either pilot.
+      modules: [{ type: 'ESModule', path: 'clock.js', contents: `
+        import worker from './${pilot}-pilot.js';
+        const realNow = Date.now;
+        export default { fetch(request, env, ctx) {
+          const offset = Number(request.headers.get('X-Test-Seconds') || 0);
+          Date.now = () => realNow() + offset * 1000;
+          return worker.fetch(request, env, ctx);
+        } };
+      ` }, { type: 'ESModule', path: pilot + '-pilot.js', contents: await readFile(join(out, pilot + '-pilot.js'), 'utf8') }],
       compatibilityDate: '2026-08-06', compatibilityFlags: ['global_fetch_strictly_public'],
       kvNamespaces: ['OAUTH_KV'], d1Databases: ['DB'],
       ratelimits: { REQUEST_LIMIT: { namespace_id: '1201', simple: { limit: 120, period: 60 } },
@@ -54,9 +69,9 @@ test(pilot + ' pilot completes PKCE, preserves participant attribution and enfor
     }
     await db.batch([
       db.prepare("INSERT INTO participants(id, display_name, kind) VALUES (?, ?, 'app')").bind(participant, pilot),
-      db.prepare("INSERT INTO conversations(id, title) VALUES (?, 'Founders Room'), (?, 'Other room')").bind(room, other),
-      db.prepare("INSERT INTO memberships(conversation_id, participant_id, role) VALUES (?, ?, 'writer'), (?, ?, 'writer')")
-        .bind(room, participant, other, participant),
+      db.prepare("INSERT INTO participants VALUES (?, 'Owner', 'human')").bind(owner),
+      db.prepare("INSERT INTO conversations(id, title) VALUES (?, 'Founders Room')").bind(room),
+      db.prepare("INSERT INTO memberships VALUES (?, ?, 'writer')").bind(room, participant),
       db.prepare('INSERT INTO oauth_enrollments(issuer,client_id,subject,participant_id) VALUES (?, ?, ?, ?)')
         .bind(origin, client, enrolment + ':' + subject, participant),
     ]);
@@ -119,14 +134,35 @@ test(pilot + ' pilot completes PKCE, preserves participant attribution and enfor
     const crossClient = await req('/oauth/token', { method: 'POST', body: new URLSearchParams({
       client_id: otherClient, grant_type: 'refresh_token', resource, refresh_token: token.refresh_token }) });
     assert.ok([400, 401].includes(crossClient.status));
-    const renewal = await req('/oauth/token', { method: 'POST', body: new URLSearchParams({
-      client_id: client, grant_type: 'refresh_token', resource, refresh_token: token.refresh_token }) });
-    assert.equal(renewal.status, 200);
-    const renewed = await renewal.json();
-    assert.ok(renewed.refresh_token && renewed.refresh_token !== token.refresh_token);
-    token = renewed;
+    const refreshAt = seconds => req('/oauth/token', { method: 'POST',
+      headers: { 'X-Test-Seconds': String(seconds) }, body: new URLSearchParams({
+        client_id: client, grant_type: 'refresh_token', resource, refresh_token: token.refresh_token }) });
+    async function rotate(seconds) {
+      const renewal = await refreshAt(seconds);
+      assert.equal(renewal.status, 200);
+      const renewed = await renewal.json();
+      assert.ok(renewed.refresh_token && renewed.refresh_token !== token.refresh_token);
+      token = renewed;
+    }
+    const day = 86400;
+    await rotate(7200);
+    if (scenario === 'seven-day idle expiry') {
+      const expired = await refreshAt(7200 + 7 * day + 1);
+      assert.equal(expired.status, 400);
+      assert.equal((await expired.json()).error, 'invalid_grant');
+      return;
+    }
+    if (scenario === '30-day hard limit') {
+      for (const days of [6, 12, 18, 24, 29]) await rotate(days * day);
+      await rotate(30 * day - 300);
+      assert.ok(token.expires_in <= 300);
+      const expired = await refreshAt(30 * day + 1);
+      assert.equal(expired.status, 400);
+      assert.equal((await expired.json()).error, 'invalid_grant');
+      return;
+    }
     const tool = async (name, args, access = token.access_token) => req('/mcp', { method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      headers: { 'X-Test-Seconds': '7200', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
         Authorization: 'Bearer ' + access, 'MCP-Protocol-Version': '2026-07-28', 'MCP-Method': 'tools/call', 'MCP-Name': name },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
         params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -136,20 +172,29 @@ test(pilot + ' pilot completes PKCE, preserves participant attribution and enfor
     assert.equal((await good.json()).result.isError, undefined);
     const read = await tool('read_messages', { conversation_id: room, after: 0 });
     assert.equal(JSON.parse((await read.json()).result.content[0].text).messages[0].participant_id, participant);
-    const denied = await tool('post_message', { conversation_id: other, body: 'Must fail' });
+    const host = new Store(db, owner);
+    const launched = await host.launch('New session', [participant], 'Opening brief');
+    const privateRoom = await host.launch('Private session', []);
+    const readRoom = async id => (await (await tool('read_messages', { conversation_id: id })).json()).result;
+    const listed = await (await tool('list_conversations', {})).json();
+    const ids = JSON.parse(listed.result.content[0].text).conversations.map(row => row.id);
+    assert.deepEqual(ids.sort(), [room, launched.id].sort());
+    assert.equal(JSON.parse((await readRoom(launched.id)).content[0].text).messages[0].body, 'Opening brief');
+    assert.equal((await readRoom(privateRoom.id)).isError, true);
+    await host.membership(launched.id, participant, null);
+    assert.equal((await readRoom(launched.id)).isError, true);
+    const denied = await tool('post_message', { conversation_id: launched.id, body: 'Must fail' });
     assert.equal((await denied.json()).result.isError, true);
     await db.prepare('DELETE FROM oauth_enrollments WHERE issuer=? AND client_id=? AND subject=?')
       .bind(origin, client, enrolment + ':' + subject).run();
     assert.equal((await tool('read_messages', { conversation_id: room, after: 0 })).status, 403);
-    const refresh = await req('/oauth/token', { method: 'POST', body: new URLSearchParams({
-      client_id: client, grant_type: 'refresh_token', resource, refresh_token: token.refresh_token }) });
+    const refresh = await refreshAt(7201);
     assert.equal(refresh.status, 400);
   } finally {
     await mf?.dispose();
     await rm(out, { recursive: true, force: true });
   }
 });
-
 }
 
 test('existing MCP returns a scope-upgrade challenge and does not run an under-scoped tool', async () => {

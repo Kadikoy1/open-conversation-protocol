@@ -19,9 +19,18 @@ export function createPilot(config: {
 }) {
   const { issuer, clientId, redirectUri, participant, label } = config;
   const resource = issuer + '/mcp';
-  const room = '76ca5160-948c-4d36-8662-ce4639eed58a';
-  const challenge = 'Bearer resource_metadata="' + issuer + '/.well-known/oauth-protected-resource/mcp", scope="' + accessScope + '"';
+  const idleSeconds = 7 * 86400;
+  const maxSeconds = 30 * 86400;
+  const now = () => Math.floor(Date.now() / 1000);
 
+  // The provider slides the idle deadline. Consent time must survive every rotation.
+  function remaining(signedInAt?: number) {
+    const time = now();
+    if (!signedInAt || !Number.isSafeInteger(signedInAt) || signedInAt > time) return 0;
+    return signedInAt + maxSeconds - time;
+  }
+
+  const challenge = 'Bearer resource_metadata="' + issuer + '/.well-known/oauth-protected-resource/mcp", scope="' + accessScope + '"';
 
   function enrolmentSubject(env: PilotEnv, subject: string) {
     return env.PILOT_ENROLMENT_ID + ':' + subject;
@@ -41,7 +50,6 @@ export function createPilot(config: {
       request.scope.length === 1 && request.scope[0] === accessScope;
   }
 
-
   const provider = new OAuthProvider<PilotEnv>({
     apiRoute: '/mcp',
     authorizeEndpoint: '/authorize',
@@ -52,12 +60,20 @@ export function createPilot(config: {
     clientIdMetadataDocumentEnabled: true,
     clientIdMetadataDocumentFallback: false,
     accessTokenTTL: 600,
-    refreshTokenTTL: 3600,
-    async tokenExchangeCallback({ clientId: tokenClient, userId, resource: audience, requestedScope, env }) {
+    refreshTokenTTL: idleSeconds,
+    refreshTokenIdleTTL: idleSeconds,
+    async tokenExchangeCallback({ clientId: tokenClient, userId, resource: audience, requestedScope, env, props }) {
+      const seconds = remaining(props?.signedInAt);
+      // KV cannot store grants or tokens with less than a minute left.
+      if (seconds < 60) throw new OAuthError('invalid_grant', { description: 'Sign in again' });
       if (tokenClient !== clientId || audience !== resource || requestedScope.length !== 1 ||
           requestedScope[0] !== accessScope || !await enrolled(env, decodeURIComponent(userId))) {
         throw new OAuthError('invalid_grant', { description: 'Pilot enrolment unavailable' });
       }
+      return {
+        accessTokenTTL: Math.min(600, seconds),
+        refreshTokenIdleTTL: Math.min(idleSeconds, seconds),
+      };
     },
     defaultHandler: {
       async fetch(request, env) {
@@ -94,8 +110,8 @@ export function createPilot(config: {
             consent.headers.set('Content-Type', 'text/html; charset=utf-8');
             const handle = consent.handle.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
             return new Response('<!doctype html><meta charset="utf-8"><title>OCP ' + label + ' pilot</title>' +
-              '<h1>Allow ' + label + ' to join the Founders’ Room?</h1>' +
-              '<p>Grant ocp:access to ' + label + '. It can read and post as the existing ' + label + ' participant.</p>' +
+              '<h1>Allow ' + label + ' to access its OCP conversations?</h1>' +
+              '<p>Grant ocp:access to ' + label + '. It can read conversations the existing ' + label + ' participant belongs to and post where its role permits.</p>' +
               '<form method="post" action="/authorize"><input type="hidden" name="handle" value="' + handle + '">' +
               '<button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button></form>',
             { headers: consent.headers });
@@ -114,7 +130,7 @@ export function createPilot(config: {
           const consent = await oauth.approveConsent(request, handle, { scope: [accessScope] });
           if (!approved(consent.request)) return new Response('Invalid consent', { status: 400 });
           const grant = await oauth.completeAuthorization({
-            request: consent.request, userId: encodeURIComponent(subject), metadata: {}, props: { subject },
+            request: consent.request, userId: encodeURIComponent(subject), metadata: {}, props: { subject, signedInAt: now() },
             scope: [accessScope], revokeExistingGrants: true,
           });
           consent.headers.set('Location', grant.redirectTo);
@@ -127,19 +143,19 @@ export function createPilot(config: {
     },
     apiHandler: {
       async fetch(request, env, ctx) {
-        const verified = ctx as ExecutionContext & { auth?: OAuthResourceAuth; props?: { subject?: string } };
+        const verified = ctx as ExecutionContext & { auth?: OAuthResourceAuth; props?: { subject?: string; signedInAt?: number } };
         const { auth, props } = verified;
-        if (!auth || auth.audience !== resource || auth.clientId !== clientId || !props?.subject ||
+        if (!auth || remaining(props?.signedInAt) <= 0 || auth.audience !== resource || auth.clientId !== clientId || !props?.subject ||
             auth.userId !== encodeURIComponent(props.subject) || !await enrolled(env, props.subject)) {
           return new Response('Pilot enrolment unavailable', { status: 403 });
         }
         if (!auth.scope?.includes(accessScope)) {
-          return mcp(request, null, challenge, undefined, { room, insufficientScope: true });
+          return mcp(request, null, challenge, undefined, { insufficientScope: true, allowCreate: false });
         }
         if (!(await env.PARTICIPANT_LIMIT.limit({ key: participant })).success) {
           return new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } });
         }
-        return mcp(request, new Store(env.DB, participant), challenge, undefined, { room });
+        return mcp(request, new Store(env.DB, participant), challenge, undefined, { allowCreate: false });
       },
     },
   });
@@ -157,7 +173,7 @@ export function createPilot(config: {
       }
       if (url.pathname === '/mcp') {
         if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST', 'WWW-Authenticate': challenge } });
-        if (!request.headers.has('Authorization')) return mcp(request, null, challenge, undefined, { room });
+        if (!request.headers.has('Authorization')) return mcp(request, null, challenge, undefined, { allowCreate: false });
       }
       return provider.fetch(request, env, ctx);
     },

@@ -1,4 +1,4 @@
-import { HttpError } from './http';
+import { HttpError } from './http.ts';
 
 export type Role = 'owner' | 'writer' | 'reader';
 export type Kind = 'human' | 'llm' | 'agent' | 'app' | 'bridge';

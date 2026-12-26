@@ -228,8 +228,8 @@ async function refreshMembers(current) {
   el('members').replaceChildren(...list.map(member => {
     const label = document.createElement('li');
     const seq = n => n ? '#' + n : 'unknown';
-    label.textContent = member.display_name + ' (' + member.role + ') · last read ' +
-      seq(member.last_read) + ' · last post ' + seq(member.last_post);
+    label.textContent = member.display_name + ' (' + member.role + ') Â· last read in browser ' +
+      seq(member.last_read) + ' Â· last post ' + seq(member.last_post);
     return label;
   }));
   current.updated = Date.now();
