@@ -250,6 +250,11 @@ test('browser Access verifies the current operator, enrolment and write origin s
       '--dry-run', '--outdir', out], { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
     const origin = 'https://staging.openconversationprotocol.org';
     const issuer = 'https://fixture.cloudflareaccess.com';
+    const config = await readFile(new URL('../wrangler.staging.jsonc', import.meta.url), 'utf8');
+    const launch = JSON.parse(config.replace(/^\s*\/\/.*$/gm, '')).vars.OCP_LAUNCH_PARTICIPANTS;
+    const targets = JSON.parse(launch);
+    const muse = '8157cad5-ce13-4eac-b8a6-6b8f2f0b568b';
+    assert.deepEqual(targets.filter(t => t.participant_id === muse), [{ label: 'Muse', participant_id: muse }]);
     const participant = 'de4f6346-2809-4128-9965-0af411bf955e';
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     const jwk = { ...await exportJWK(publicKey), alg: 'RS256', kid: 'fixture' };
@@ -261,7 +266,7 @@ test('browser Access verifies the current operator, enrolment and write origin s
       compatibilityDate: '2026-08-06', d1Databases: ['DB'],
       ratelimits: { REQUEST_LIMIT: { namespace_id: '1201', simple: { limit: 120, period: 60 } },
         PARTICIPANT_LIMIT: { namespace_id: '1202', simple: { limit: 60, period: 60 } } },
-      bindings: { OCP_PUBLIC_ORIGIN: origin, BROWSER_ACCESS_ISSUER: issuer, BROWSER_ACCESS_AUDIENCE: 'browser' },
+      bindings: { OCP_PUBLIC_ORIGIN: origin, BROWSER_ACCESS_ISSUER: issuer, BROWSER_ACCESS_AUDIENCE: 'browser', OCP_LAUNCH_PARTICIPANTS: launch },
       outboundService: req => req.url === issuer + '/cdn-cgi/access/certs'
         ? Response.json({ keys: [jwk] }) : new Response(null, { status: 404 }),
     }));
@@ -285,10 +290,21 @@ test('browser Access verifies the current operator, enrolment and write origin s
     assert.equal((await req('/api/browser/login', { [key]: headers[key] })).status, 303);
     assert.equal((await req('/api/conversations', headers)).status, 401);
     assert.equal((await req(path, { ...headers, Origin: 'https://other.example' }, { title: 'fail' })).status, 403);
+    await db.batch(targets.map(t => db.prepare("INSERT INTO participants VALUES (?, ?, 'agent')")
+      .bind(t.participant_id, t.label)));
+    const launched = await req(path + '/launch', headers, { title: 'Browser launch' });
+    assert.equal(launched.status, 201);
+    const session = await launched.json();
+    assert.equal(session.targets.find(t => t.participant_id === muse).open_url, null);
+    assert.equal((await db.prepare('SELECT role FROM memberships WHERE conversation_id=? AND participant_id=?')
+      .bind(session.id, muse).first()).role, 'writer');
     const room = await (await req(path, headers, { title: 'fixture' })).json();
     const post = await req(path + '/' + room.id + '/messages', headers, { body: 'fixture' });
     assert.equal(post.status, 201);
     assert.equal((await db.prepare('SELECT participant_id FROM messages').first()).participant_id, participant);
+    await db.prepare("UPDATE participants SET kind='agent' WHERE id=?").bind(participant).run();
+    assert.equal((await req(path + '/launch', headers, { title: 'Denied' })).status, 403);
+    await db.prepare("UPDATE participants SET kind='human' WHERE id=?").bind(participant).run();
     await db.prepare('DELETE FROM oauth_enrollments').run();
     assert.equal((await req(path, headers)).status, 403);
   } finally {

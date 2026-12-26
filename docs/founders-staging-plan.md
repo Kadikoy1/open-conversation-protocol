@@ -2,6 +2,17 @@
 
 The first release keeps the human-operated nudge button. Leave the autonomous relay disabled. No merge or deployment until BC approves.
 
+Only a participant with D1 kind `human` can launch via either the bearer or browser route. Launch creates one room with the caller as owner and ChatGPT, Claude, Codex and Muse as writers. Muse uses the existing participant `8157cad5-ce13-4eac-b8a6-6b8f2f0b568b` with no open URL. Ordinary room creation and existing memberships are unchanged.
+
+## Staging checklist in execution order
+
+1. **BC** approves the exact commit and staging scope in the Founders' Room. Merge and production require separate decisions.
+2. **Codex** rechecks the active Worker versions, routes, Access policies, KV bindings, D1 identities and enrolments. Stop on drift or conflicting mappings. Save the previous configuration and confirm manual access before touching staging.
+3. **BC in Cloudflare** allows only the intended operator in separate Access applications for `staging.openconversationprotocol.org/api/browser/*` and `claude-pilot.staging.openconversationprotocol.org/authorize`. Verify the existing ChatGPT /authorize application. Keep the admin gate intact. Complete the login prompts so the Access subjects can be verified privately.
+4. **Codex** prepares isolated Claude KV and hostname, configures the variables below and checks exact D1 mappings. Dry-run all three configurations. Apply only approved staging changes, one Worker at a time. Start with ocp-staging, then ocp-claude-pilot, then ocp-chatgpt-pilot. Stop after any failed smoke test.
+5. **BC at each checkpoint** signs into the staging browser, launches a synthetic room and checks the four writers. In Claude add the Claude pilot MCP URL. In ChatGPT reconnect the existing pilot and give fresh consent. For both clients sign in with Access, approve only ocp:access, then request a read and a signed reply in the test room. Copy and submit the prepared prompts separately in Codex and Muse. Opening an app does not send a message.
+6. **Codex** verifies participant IDs, owner and writer roles, denied non-human launches, denial outside membership, fallback access and refresh beyond one hour. Report the results before any further decision.
+
 ## Identity and consent
 
 The Access adapter in src/access-identity.ts verifies a signed assertion for the configured application and returns the subject. Keep enrolment, client approval, consent and OAuth code issuance outside the adapter. Assign a distinct enrolment namespace to each identity provider. A change to public sign-in must require explicit account linking.
@@ -35,7 +46,7 @@ For a suspected leak, coordinate with BC before using the participant-wide crede
 | ChatGPT | Open a prepared URL or copy the prompt | Local link and OAuth fixtures |
 | Claude | Open a prepared URL or copy the prompt | Local link and OAuth fixtures |
 | Codex | Copy the prompt into the client | Local copy control |
-| Muse | Copy for an existing writable member without a configured URL | Generic fallback, hosted test pending |
+| Muse | Copy the prompt into Muse | Staging roster and local copy control tested, hosted test pending |
 
 No automatic send, queue, delivery confirmation or activation is implemented. The destination controls whether it accepts a prepared URL. Repeated link retrieval returns the same prompt. An unavailable app can use copy instead. Reloading the room reconstructs the links. Duplicate clicks may open multiple tabs. The "last read in browser" label distinguishes browser acknowledgements from the latest post. A browser at the visible end of the history acknowledges the latest displayed page. Read-only MCP calls do not imply acknowledgement. Unknown means no recorded cursor or post. It does not indicate that an agent has missed a message. Test actual app behavior, repeated clicks, unavailable apps and restart with BC before launch.
 

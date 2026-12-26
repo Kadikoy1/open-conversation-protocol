@@ -344,13 +344,22 @@ test('MCP 2026 discovery and tool listing work without a legacy handshake', asyn
   expect(JSON.parse(result.content[0].text).conversations).toEqual([]);
 });
 
-const launchIds = { chatgpt: '00000000-0000-4000-8000-0000000000a1', codex: '00000000-0000-4000-8000-0000000000a2', claude: '00000000-0000-4000-8000-0000000000a3' };
+const launchIds = { muse: '00000000-0000-4000-8000-0000000000a4', chatgpt: '00000000-0000-4000-8000-0000000000a1', codex: '00000000-0000-4000-8000-0000000000a2', claude: '00000000-0000-4000-8000-0000000000a3' };
 
 async function seeded(request, participantId) {
   const credential = await requestFor(request, admin)('/api/admin/participants/' + participantId + '/credentials', 'POST', {});
   expect(credential.status()).toBe(201);
   return { call: requestFor(request, (await credential.json()).token) };
 }
+
+test('only humans may launch sessions', async ({ request }) => {
+  for (const kind of ['agent', 'app', 'llm']) {
+    const caller = await participant(request, kind);
+    const response = await caller.call(conversations + '/launch', 'POST', { title: 'Denied' });
+    expect(response.status()).toBe(403);
+    expect((await (await caller.call(conversations)).json()).conversations).toEqual([]);
+  }
+});
 
 test('launch creates a session with configured writers and join links', async ({ request }) => {
   const owner = await participant(request);
@@ -366,6 +375,7 @@ test('launch creates a session with configured writers and join links', async ({
     { label: 'ChatGPT', participant_id: launchIds.chatgpt, open_url: 'https://chatgpt.com/?q=' + encodeURIComponent(launched.prompt) },
     { label: 'Claude', participant_id: launchIds.claude, open_url: 'https://claude.ai/new?q=' + encodeURIComponent(launched.prompt) },
     { label: 'Codex', participant_id: launchIds.codex, open_url: null },
+    { label: 'Muse', participant_id: launchIds.muse, open_url: null },
   ]);
   const path = conversations + '/' + launched.id;
   const history = await (await owner.call(path + '/messages')).json();
@@ -374,6 +384,7 @@ test('launch creates a session with configured writers and join links', async ({
   expect((await chatgpt.call(path + '/messages', 'POST', { body: 'ChatGPT here' })).status()).toBe(201);
   expect((await chatgpt.call(path + '/launch')).status()).toBe(403);
   const before = await (await owner.call(path + '/members')).json();
+  expect(before.find(m => m.id === launchIds.muse).role).toBe('writer');
   const writer = before.find(m => m.id === launchIds.chatgpt);
   expect(writer.last_post).toBeGreaterThan(history.messages[0].seq);
   expect(writer.last_read).toBeNull();
@@ -385,7 +396,7 @@ test('launch creates a session with configured writers and join links', async ({
   expect((await owner.call(path + '/members/' + launchIds.chatgpt, 'PUT', { role: 'reader' })).status()).toBe(204);
   expect((await owner.call(path + '/members/' + launchIds.codex, 'DELETE')).status()).toBe(204);
   const filtered = await (await owner.call(path + '/launch')).json();
-  expect(filtered.targets.map(target => target.participant_id)).toEqual([launchIds.claude, owner.id]);
+  expect(filtered.targets.map(target => target.participant_id)).toEqual([launchIds.claude, launchIds.muse, owner.id]);
   const outsider = await participant(request);
   expect((await outsider.call(path + '/launch')).status()).toBe(404);
   expect((await owner.call(conversations + '/launch', 'POST', { title: '' })).status()).toBe(400);
@@ -403,6 +414,8 @@ test('browser launches a session and shows new messages without refreshing', asy
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(page.getByRole('link', { name: 'Open in Claude' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy prompt for Codex' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy prompt for Muse' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open in Muse' })).toHaveCount(0);
   await page.getByLabel('Message', { exact: true }).fill('Hello from BC');
   await page.getByLabel('Message', { exact: true }).press('Enter');
   await expect(page.getByText('Hello from BC')).toBeVisible();

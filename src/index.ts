@@ -207,9 +207,13 @@ conversations.post('/conversations', async c => {
   return c.json(await new Store(c.env.DB, c.get('participant')).create(data.title), 201);
 });
 conversations.post('/conversations/launch', async c => {
+  const participant = c.get('participant');
+  const human = await c.env.DB.prepare("SELECT 1 FROM participants WHERE id=? AND kind='human'")
+    .bind(participant).first();
+  if (!human) throw new HttpError(403, 'Only human participants can launch a session');
   const data = await json(c.req.raw, z.object({ title, brief: body.optional() }).strict());
   const targets = launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS);
-  const store = new Store(c.env.DB, c.get('participant'));
+  const store = new Store(c.env.DB, participant);
   const conversation = await store.launch(data.title, targets.map(target => target.participant_id), data.brief);
   return c.json({ ...conversation, ...launchLinks(targets, conversation, await store.members(conversation.id)) }, 201);
 });

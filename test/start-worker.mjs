@@ -9,6 +9,7 @@ const admin = 'e'.repeat(64);
 const launch = [
   { label: 'ChatGPT', participant_id: '00000000-0000-4000-8000-0000000000a1', open_url: 'https://chatgpt.com/?q=' },
   { label: 'Claude', participant_id: '00000000-0000-4000-8000-0000000000a3', open_url: 'https://claude.ai/new?q=' },
+  { label: 'Muse', participant_id: '00000000-0000-4000-8000-0000000000a4' },
   { label: 'Codex', participant_id: '00000000-0000-4000-8000-0000000000a2' },
 ];
 const webhook = 'whsec_' + Buffer.alloc(32, 7).toString('base64');
@@ -27,7 +28,7 @@ try {
   child = run(['d1', 'migrations', 'apply', 'DB', '--local', ...shared]);
   await wait(child);
   const rows = launch.map(target =>
-    "('" + target.participant_id + "','" + target.label + "','" + (target.label === 'Codex' ? 'agent' : 'app') + "')");
+    "('" + target.participant_id + "','" + target.label + "','" + (['Codex', 'Muse'].includes(target.label) ? 'agent' : 'app') + "')");
   child = run(['d1', 'execute', 'DB', '--local', ...shared, '--command',
     'INSERT INTO participants(id,display_name,kind) VALUES ' + rows.join(',')]);
   await wait(child);
