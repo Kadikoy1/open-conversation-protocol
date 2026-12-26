@@ -57,7 +57,7 @@ Use PowerShell 7 from a trusted workstation with access to the staging admin rou
 ```powershell
 $ocpHumanId = [guid](Read-Host 'Existing human participant UUID')
 $ocpAdmin = Read-Host 'Staging administrator credential' -AsSecureString
-$ocpIssue = `{
+$ocpIssue = @{
   Method = 'Post'
   Uri = "https://staging.openconversationprotocol.org/api/admin/participants/$ocpHumanId/credentials"
   Authentication = 'Bearer'

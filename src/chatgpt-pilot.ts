@@ -1,6 +1,6 @@
 import OAuthProvider, { AuthorizationError, authorizationErrorRedirect, OAuthError, type AuthRequest,
   type OAuthHelpers, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { identifyOperator } from './access-identity';
 import { accessScope } from './oauth-token';
 import { rawBody } from './http';
 import { mcp } from './mcp';
@@ -40,24 +40,6 @@ function approved(request: AuthRequest) {
     request.scope.length === 1 && request.scope[0] === accessScope;
 }
 
-async function operator(request: Request, env: PilotEnv) {
-  const accessIssuer = env.PILOT_ACCESS_ISSUER;
-  const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
-  if (!accessIssuer || !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(accessIssuer) ||
-      !env.PILOT_ACCESS_AUDIENCE || !assertion) return null;
-  try {
-    const keys = createRemoteJWKSet(new URL(accessIssuer + '/cdn-cgi/access/certs'), { timeoutDuration: 3000 });
-    const { payload } = await jwtVerify(assertion, keys, {
-      issuer: accessIssuer, audience: env.PILOT_ACCESS_AUDIENCE, algorithms: ['RS256'],
-      requiredClaims: ['exp', 'iat', 'sub'],
-    });
-    if (!payload.sub || payload.type !== 'app' || typeof payload.email !== 'string' || !payload.email) return null;
-    return enrolmentSubject(env, payload.sub);
-  } catch {
-    return null;
-  }
-}
-
 function createPilot() {
   const provider = new OAuthProvider<PilotEnv>({
     apiRoute: '/mcp',
@@ -80,7 +62,8 @@ function createPilot() {
       async fetch(request, env) {
         const url = new URL(request.url);
         if (url.pathname !== '/authorize') return new Response(null, { status: 404 });
-        const subject = await operator(request, env);
+        const identity = await identifyOperator(request, env);
+        const subject = identity && enrolmentSubject(env, identity);
         if (!subject || !await enrolled(env, subject)) return new Response('Pilot enrolment required', { status: 403 });
         const oauth = env.OAUTH_PROVIDER;
         try {
