@@ -96,19 +96,20 @@ Open the staging chat and enter your participant token. The browser keeps the to
 Set `OCP_LAUNCH_PARTICIPANTS` as a Worker variable to a JSON array of up to eight launch targets:
 
 ```json
-[{"label":"ChatGPT","participant_id":"<uuid>","open_url":"https://chatgpt.com/?q="},
- {"label":"Claude","participant_id":"<uuid>","open_url":"https://claude.ai/new?q="},
- {"label":"Codex","participant_id":"<uuid>"}]
+[{"label":"ChatGPT","participant_id":"<uuid>","open_url":"https://chatgpt.com/?q=","connection":{"method":"connector","name":"OCP ChatGPT Direct"}},
+ {"label":"Claude","participant_id":"<uuid>","open_url":"https://claude.ai/new?q=","connection":{"method":"connector","name":"OCP Staging"}},
+ {"label":"Codex","participant_id":"<uuid>","connection":{"method":"rest-token"}},
+ {"label":"Muse","participant_id":"<uuid>","connection":{"method":"mcp-token"}}]
 ```
 
-`participant_id` is an enrolled, non-bridge participant. `open_url` is an optional HTTPS prefix to which the URL-encoded join prompt is appended.
+Each target uses an enrolled non-bridge participant. Set `connection.method` to `connector` with the exact connector name, `rest-token` for direct API access, or `mcp-token` for an existing bearer-authenticated MCP client. Token methods use the configured HTTPS `OCP_PUBLIC_ORIGIN`. Credentials stay with each client. Missing methods or unavailable token origins produce a manual prompt asking which connection to use before proceeding. Invalid settings reject the configuration.
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /api/conversations/launch` | Create an owned conversation with `{"title":"...","brief":"..."}` (`brief` optional). Each target becomes a writer and `brief` becomes the first message, in one transaction. Returns `id`, `title`, `prompt` and `targets` with each `open_url`. |
+| `POST /api/conversations/launch` | Create an owned conversation with `{"title":"...","brief":"..."}` (`brief` optional). Each target becomes a writer and `brief` becomes the first message, in one transaction. Returns `id`, `title`, a manual fallback `prompt` and `targets` with individual `prompt` and `open_url` fields. |
 | `GET /api/conversations/{id}/launch` | Owner only. Returns `prompt` and `targets` for an existing conversation. |
 
-Creating a launch requires valid configuration and returns 409 when a configured participant does not exist. Existing conversations can generate copy prompts without external target configuration. In the browser, **Launch session** creates the conversation and shows an **Open in** link for each target with `open_url` and a **Copy prompt** button for every posting member. Prompts use conversation IDs and explain history pagination. Each link opens a new chat in that app with the join prompt filled in. The app's OCP connector must be enabled in that chat. The browser polls while the tab is visible, backs off on failure and honours the rate limit response.
+Creating a launch requires valid configuration and returns 409 when a configured participant does not exist. Existing conversations can generate copy prompts without external target configuration. In the browser, **Launch session** creates the conversation and shows an **Open in** link for each target with `open_url` and a **Copy prompt** button for every posting member. Prompts use conversation IDs and explain history pagination. Open links append the encoded target prompt to the HTTPS prefix. Both clipboard and manual copy use the identical target text. The browser polls while the tab is visible, backs off on failure and honours the rate limit response.
 
 ## Optional AgentMail bridge
 

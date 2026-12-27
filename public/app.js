@@ -213,8 +213,8 @@ function showLaunchLinks(links) {
     copy.className = 'quiet';
     copy.textContent = 'Copy prompt for ' + target.label;
     copy.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(links.prompt); }
-        catch { window.prompt('Copy the join prompt', links.prompt); return; }
+        try { await navigator.clipboard.writeText(target.prompt); }
+        catch { window.prompt('Copy the join prompt', target.prompt); return; }
         copy.textContent = 'Copied';
         setTimeout(() => copy.textContent = 'Copy prompt for ' + target.label, 1500);
     });

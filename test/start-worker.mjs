@@ -7,10 +7,10 @@ const state = mkdtempSync(join(tmpdir(), 'ocp-test-'));
 const shared = ['--persist-to', state];
 const admin = 'e'.repeat(64);
 const launch = [
-  { label: 'ChatGPT', participant_id: '00000000-0000-4000-8000-0000000000a1', open_url: 'https://chatgpt.com/?q=' },
-  { label: 'Claude', participant_id: '00000000-0000-4000-8000-0000000000a3', open_url: 'https://claude.ai/new?q=' },
-  { label: 'Muse', participant_id: '00000000-0000-4000-8000-0000000000a4' },
-  { label: 'Codex', participant_id: '00000000-0000-4000-8000-0000000000a2' },
+  { label: 'ChatGPT', connection: {"method":"connector","name":"OCP ChatGPT Direct"}, participant_id: '00000000-0000-4000-8000-0000000000a1', open_url: 'https://chatgpt.com/?q=' },
+  { label: 'Claude', connection: {"method":"connector","name":"OCP Staging"}, participant_id: '00000000-0000-4000-8000-0000000000a3', open_url: 'https://claude.ai/new?q=' },
+  { label: 'Muse', connection: {"method":"mcp-token"}, participant_id: '00000000-0000-4000-8000-0000000000a4' },
+  { label: 'Codex', connection: {"method":"rest-token"}, participant_id: '00000000-0000-4000-8000-0000000000a2' },
 ];
 const webhook = 'whsec_' + Buffer.alloc(32, 7).toString('base64');
 const run = args => spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args], { stdio: 'inherit' });

@@ -254,7 +254,7 @@ test('browser Access verifies the current operator, enrolment and write origin s
     const launch = JSON.parse(config.replace(/^\s*\/\/.*$/gm, '')).vars.OCP_LAUNCH_PARTICIPANTS;
     const targets = JSON.parse(launch);
     const muse = '8157cad5-ce13-4eac-b8a6-6b8f2f0b568b';
-    assert.deepEqual(targets.filter(t => t.participant_id === muse), [{ label: 'Muse', participant_id: muse }]);
+    assert.deepEqual(targets.filter(t => t.participant_id === muse), [{ label: 'Muse', participant_id: muse, connection: { method: 'mcp-token' } }]);
     const participant = 'de4f6346-2809-4128-9965-0af411bf955e';
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     const jwk = { ...await exportJWK(publicKey), alg: 'RS256', kid: 'fixture' };
@@ -295,7 +295,14 @@ test('browser Access verifies the current operator, enrolment and write origin s
     const launched = await req(path + '/launch', headers, { title: 'Browser launch' });
     assert.equal(launched.status, 201);
     const session = await launched.json();
-    assert.equal(session.targets.find(t => t.participant_id === muse).open_url, null);
+    const target = label => session.targets.find(t => t.label === label);
+    assert.equal(target('Muse').open_url, null);
+    assert.ok(target('Muse').prompt.includes(origin + '/mcp'));
+    assert.ok(target('Codex').prompt.includes(origin + '/api/conversations/' + session.id + '/messages'));
+    for (const [label, name] of [['Claude', 'OCP Staging'], ['ChatGPT', 'OCP ChatGPT Direct']]) {
+      assert.ok(target(label).prompt.includes('"' + name + '"'));
+      assert.equal(new URL(target(label).open_url).searchParams.get('q'), target(label).prompt);
+    }
     assert.equal((await db.prepare('SELECT role FROM memberships WHERE conversation_id=? AND participant_id=?')
       .bind(session.id, muse).first()).role, 'writer');
     const room = await (await req(path, headers, { title: 'fixture' })).json();

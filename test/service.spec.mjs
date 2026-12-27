@@ -370,13 +370,16 @@ test('launch creates a session with configured writers and join links', async ({
   expect(launched.title).toBe('Launch room');
   expect(launched.prompt).toContain(launched.id);
   expect(launched.prompt).not.toContain(launched.title);
-  expect(launched.prompt).toContain("using next as after");
-  expect(launched.targets.filter(target => target.participant_id !== owner.id)).toEqual([
-    { label: 'ChatGPT', participant_id: launchIds.chatgpt, open_url: 'https://chatgpt.com/?q=' + encodeURIComponent(launched.prompt) },
-    { label: 'Claude', participant_id: launchIds.claude, open_url: 'https://claude.ai/new?q=' + encodeURIComponent(launched.prompt) },
-    { label: 'Codex', participant_id: launchIds.codex, open_url: null },
-    { label: 'Muse', participant_id: launchIds.muse, open_url: null },
-  ]);
+  expect(launched.prompt).toContain('Stop and ask');
+  expect(launched.targets.find(t => t.participant_id === owner.id).prompt).toBe(launched.prompt);
+  for (const [label, id] of Object.entries(launchIds)) {
+    const target = launched.targets.find(t => t.participant_id === id);
+    expect(target.label.toLowerCase()).toBe(label);
+    expect(target.prompt).toContain(launched.id);
+    expect(target.prompt).toContain('using next as after');
+    expect(target.prompt).not.toContain(launched.title);
+    expect(target.prompt).not.toContain(owner.token);
+  }
   const path = conversations + '/' + launched.id;
   const history = await (await owner.call(path + '/messages')).json();
   expect(history.messages.map(message => message.body)).toEqual(['Opening brief']);
@@ -392,7 +395,7 @@ test('launch creates a session with configured writers and join links', async ({
   const after = await (await owner.call(path + '/members')).json();
   expect(after.find(m => m.id === launchIds.chatgpt).last_read).toBe(history.messages[0].seq);
   const again = await (await owner.call(path + '/launch')).json();
-  expect(again.prompt).toBe(launched.prompt);
+  expect(again).toEqual({ prompt: launched.prompt, targets: launched.targets });
   expect((await owner.call(path + '/members/' + launchIds.chatgpt, 'PUT', { role: 'reader' })).status()).toBe(204);
   expect((await owner.call(path + '/members/' + launchIds.codex, 'DELETE')).status()).toBe(204);
   const filtered = await (await owner.call(path + '/launch')).json();
@@ -402,12 +405,63 @@ test('launch creates a session with configured writers and join links', async ({
   expect((await owner.call(conversations + '/launch', 'POST', { title: '' })).status()).toBe(400);
 });
 
-test('browser launches a session and shows new messages without refreshing', async ({ page, request }) => {
+async function checkLaunchPrompts(page, session) {
+  const bar = page.locator('#launch-links');
+  const expected = {
+    ChatGPT: 'Use only the "OCP ChatGPT Direct" connector',
+    Claude: 'Use only the "OCP Staging" connector',
+    Codex: 'Use the direct REST API only',
+    Muse: 'existing token-authenticated MCP client',
+    'Test human': 'Stop and ask',
+  };
+  await expect(bar.getByRole('button')).toHaveCount(5);
+  await expect(bar.getByRole('link')).toHaveCount(2);
+  const copies = new Map();
+  for (const [label, hint] of Object.entries(expected)) {
+    await bar.getByRole('button', { name: 'Copy prompt for ' + label, exact: true }).click();
+    const text = await page.evaluate(() => window.copied);
+    expect(text).toContain(hint);
+    expect(text).toContain(session.id);
+    expect(text).toBe(session.targets.find(t => t.label === label).prompt);
+    if (label === 'Codex' || label === 'Muse') expect(text).toContain('saved OCP participant token');
+    copies.set(label, text);
+  }
+  for (const [label, prefix] of [['Claude', 'https://claude.ai/new?q='], ['ChatGPT', 'https://chatgpt.com/?q=']]) {
+    const popup = page.waitForEvent('popup');
+    await bar.getByRole('link', { name: 'Open in ' + label }).click();
+    const tab = await popup;
+    expect(tab.url()).toBe(prefix + encodeURIComponent(copies.get(label)));
+    await tab.close();
+  }
+  await page.evaluate(() => { window.denyCopy = true; });
+  for (const [label, text] of copies) {
+    const dialog = page.waitForEvent('dialog');
+    const click = bar.getByRole('button', { name: 'Copy prompt for ' + label, exact: true }).click();
+    const prompt = await dialog;
+    const value = prompt.defaultValue();
+    await prompt.dismiss();
+    await click;
+    expect(value).toBe(text);
+  }
+}
+
+test('browser launches, copies each prompt, opens both links and receives live messages', async ({ page, request, context }) => {
   const owner = await participant(request);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text) {
+        if (window.denyCopy) throw new Error('Clipboard unavailable');
+        window.copied = text;
+      },
+    } });
+  });
+  // Intercept both destinations before any navigation leaves the test browser.
+  await context.route(/^https:\/\/(chatgpt\.com|claude\.ai)\//, route => route.fulfill({ body: 'Local fixture' }));
   await page.goto('/');
   await page.getByLabel('Participant token').fill(owner.token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByLabel('Conversation title').fill('Live room');
+  const launchResponse = page.waitForResponse(r => r.url().endsWith('/conversations/launch') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Launch session', exact: true }).click();
   const link = page.getByRole('link', { name: 'Open in ChatGPT' });
   await expect(link).toHaveAttribute('href', /^https:\/\/chatgpt\.com\/\?q=/);
@@ -419,12 +473,12 @@ test('browser launches a session and shows new messages without refreshing', asy
   await page.getByLabel('Message', { exact: true }).fill('Hello from BC');
   await page.getByLabel('Message', { exact: true }).press('Enter');
   await expect(page.getByText('Hello from BC')).toBeVisible();
-  const { conversations: list } = await (await owner.call(conversations)).json();
-  const live = list.find(conversation => conversation.title === 'Live room');
+  const live = await (await launchResponse).json();
   const codex = await seeded(request, launchIds.codex);
   expect((await codex.call(conversations + '/' + live.id + '/messages', 'POST', { body: 'Codex reporting in' })).status()).toBe(201);
   await expect(page.getByText('Codex reporting in')).toBeVisible({ timeout: 8000 });
   await expect(page.getByText('Hello from BC')).toHaveCount(1);
+  await checkLaunchPrompts(page, live);
   await expect(page.locator('#members')).toContainText(/Codex .*\u00b7 last read in browser unknown \u00b7 last post #\d+/);
 });
 

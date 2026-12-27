@@ -215,7 +215,7 @@ conversations.post('/conversations/launch', async c => {
   const targets = launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS);
   const store = new Store(c.env.DB, participant);
   const conversation = await store.launch(data.title, targets.map(target => target.participant_id), data.brief);
-  return c.json({ ...conversation, ...launchLinks(targets, conversation, await store.members(conversation.id)) }, 201);
+  return c.json({ ...conversation, ...launchLinks(targets, conversation, await store.members(conversation.id), c.env.OCP_PUBLIC_ORIGIN) }, 201);
 });
 conversations.get('/conversations/:id', async c => {
   return c.json(await new Store(c.env.DB, c.get('participant')).conversation(id.parse(c.req.param('id'))));
@@ -228,7 +228,7 @@ conversations.get('/conversations/:id/launch', async c => {
   const conversation = await store.conversation(id.parse(c.req.param('id')));
   if (conversation.role !== 'owner') throw new HttpError(403, 'Owner access required');
   const targets = c.env.OCP_LAUNCH_PARTICIPANTS ? launchTargets(c.env.OCP_LAUNCH_PARTICIPANTS) : [];
-  return c.json(launchLinks(targets, conversation, await store.members(conversation.id)));
+  return c.json(launchLinks(targets, conversation, await store.members(conversation.id), c.env.OCP_PUBLIC_ORIGIN));
 });
 conversations.get('/conversations/:id/messages', async c => {
   const after = z.string().regex(/^\d+$/).transform(Number).pipe(seq).parse(c.req.query('after') ?? '0');
