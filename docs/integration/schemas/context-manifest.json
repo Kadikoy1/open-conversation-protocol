@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openconversationprotocol.org/schemas/context-manifest.json",
+  "title": "OCP project context manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "project",
+    "version",
+    "created_at",
+    "created_by",
+    "objectives",
+    "repositories",
+    "sections"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ocp.context.v1"
+    },
+    "project": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "previous_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "created_at": {
+      "$ref": "#/$defs/time"
+    },
+    "created_by": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "objectives": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 1000
+      },
+      "maxItems": 20,
+      "minItems": 1
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repo",
+          "role",
+          "default_branch"
+        ],
+        "properties": {
+          "repo": {
+            "$ref": "#/$defs/repo"
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "default_branch": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "head"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "head": {
+                  "$ref": "#/$defs/commit"
+                },
+                "purpose": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              }
+            },
+            "maxItems": 50,
+            "minItems": 0
+          },
+          "access": {
+            "enum": [
+              "read",
+              "read-write-execution-only"
+            ]
+          }
+        }
+      },
+      "maxItems": 20,
+      "minItems": 1
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "objectives",
+              "architecture",
+              "decisions",
+              "phases",
+              "validation",
+              "blockers",
+              "acceptance",
+              "constraints",
+              "glossary",
+              "other"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ref"
+            },
+            "maxItems": 50,
+            "minItems": 0
+          }
+        }
+      },
+      "maxItems": 30,
+      "minItems": 1
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "decision",
+          "rationale",
+          "decided_by",
+          "decided_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "decision": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "decided_by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "decided_at": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "enum": [
+              "in_force",
+              "superseded",
+              "disputed"
+            ]
+          },
+          "supersedes": {
+            "type": "string",
+            "maxLength": 50
+          }
+        }
+      },
+      "maxItems": 200,
+      "minItems": 0
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "status",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "status": {
+            "enum": [
+              "open",
+              "resolved",
+              "unverified"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ref"
+            },
+            "maxItems": 50,
+            "minItems": 0
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "maxItems": 100,
+      "minItems": 0
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "criterion"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "criterion": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "verification": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
+      "maxItems": 100,
+      "minItems": 0
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "uri"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "commit",
+            "pull_request",
+            "ci_run",
+            "artifact",
+            "document",
+            "report",
+            "url"
+          ]
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  }
+}

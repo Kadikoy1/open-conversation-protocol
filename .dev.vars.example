@@ -6,3 +6,5 @@ OCP_ADMIN_TOKEN=
 # OAUTH_JWKS_URL=https://login.example.com/jwks
 # Optional AgentMail webhook ingestion
 # AGENTMAIL_WEBHOOK_SECRET=
+# Optional one-click session launch: JSON array of {label, participant_id, connection?, open_url?}
+# OCP_LAUNCH_PARTICIPANTS=[{"label":"ChatGPT","participant_id":"<uuid>","open_url":"https://chatgpt.com/?q=","connection":{"method":"connector","name":"OCP ChatGPT Direct"}},{"label":"Claude","participant_id":"<uuid>","open_url":"https://claude.ai/new?q=","connection":{"method":"connector","name":"OCP Staging"}},{"label":"Codex","participant_id":"<uuid>","connection":{"method":"rest-token"}},{"label":"Muse","participant_id":"<uuid>","connection":{"method":"mcp-token"}}]

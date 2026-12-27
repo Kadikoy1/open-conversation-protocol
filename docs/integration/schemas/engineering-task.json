@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openconversationprotocol.org/schemas/engineering-task.json",
+  "title": "OCP engineering task",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "task_id",
+    "title",
+    "project",
+    "context_version",
+    "repository",
+    "base_commit",
+    "objective",
+    "scope",
+    "acceptance_tests",
+    "constraints",
+    "risk_class",
+    "proposed_by",
+    "proposed_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ocp.task.v1"
+    },
+    "task_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "supersedes": {
+      "$ref": "#/$defs/uuid"
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "project": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "context_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "repository": {
+      "$ref": "#/$defs/repo"
+    },
+    "base_branch": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "base_commit": {
+      "$ref": "#/$defs/commit"
+    },
+    "objective": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "in",
+        "out"
+      ],
+      "properties": {
+        "in": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "maxItems": 50,
+          "minItems": 1
+        },
+        "out": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "maxItems": 50,
+          "minItems": 0
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "maxItems": 100,
+          "minItems": 0
+        }
+      }
+    },
+    "acceptance_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "description",
+          "command_or_check"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "command_or_check": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "expected": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
+      "maxItems": 50,
+      "minItems": 1
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 1000
+      },
+      "maxItems": 50,
+      "minItems": 0
+    },
+    "risk_class": {
+      "enum": [
+        "docs",
+        "non_runtime",
+        "runtime_test_only",
+        "runtime_staging",
+        "production"
+      ]
+    },
+    "production_effect": {
+      "type": "boolean",
+      "default": false
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "branch_prefix": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "may_open_pr": {
+          "type": "boolean"
+        },
+        "may_merge": {
+          "const": false
+        },
+        "may_deploy": {
+          "const": false
+        },
+        "may_spend": {
+          "const": false
+        },
+        "time_limit_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        }
+      }
+    },
+    "dissent": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by",
+          "position"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "position": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "maxItems": 50,
+      "minItems": 0
+    },
+    "proposed_by": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "proposed_at": {
+      "$ref": "#/$defs/time"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "uri"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "commit",
+            "pull_request",
+            "ci_run",
+            "artifact",
+            "document",
+            "report",
+            "url"
+          ]
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  }
+}
